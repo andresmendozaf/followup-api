@@ -1,4 +1,4 @@
-// Verificación de solo lectura de la conexión a PostgreSQL (A2.2, decisión N8).
+// Verificación de solo lectura de la conexión y del esquema de PostgreSQL (A2.2, ampliada en B5).
 //
 // Uso:  npm run build  y luego  npm run db:check
 //
@@ -6,8 +6,13 @@
 //   con la misma validación que la API. No necesita DAEMON_API_KEY ni STORAGE.
 // - Abre una sola conexión y consulta dentro de BEGIN READ ONLY … ROLLBACK: no crea ni
 //   modifica nada, aunque una consulta lo intentara.
+// - Comprueba el servidor (versión, UTF8, intercalación "C") y, desde B5, el esquema que usa la
+//   API con el rol conectado (PGUSER): versión de las migraciones, tablas servers, reports y
+//   alerts, el índice de alertas activas y los permisos que la API necesita. Informa además
+//   cuántas filas tiene cada tabla (solo conteos, nunca datos).
 // - Nunca muestra la contraseña: tampoco en los mensajes de error.
-// - Termina con código 0 si los requisitos se cumplen, o 1 si alguno falla.
+// - Termina con código 0 si los requisitos se cumplen, o 1 si alguno falla (por ejemplo, si
+//   faltan migraciones: es lo esperado antes de npm run db:migrate).
 
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -73,6 +78,7 @@ async function main() {
   }
   const { loadPostgresConfig, toPgConnectionOptions } = require(DIST_CONFIG);
   const { ConfigError } = require('../dist/config/env-reader.js');
+  const { checkSchema } = require('../dist/storage/schema-check.js');
 
   let config;
   try {
@@ -119,6 +125,8 @@ async function main() {
              EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'C') AS has_c_collation
       FROM pg_database d, pg_roles r
       WHERE d.datname = current_database() AND r.rolname = current_user`);
+    // Esquema de la API (B5), en la misma transacción de solo lectura.
+    const schema = await checkSchema(client);
     await client.query('ROLLBACK');
     const info = rows[0];
 
@@ -147,6 +155,16 @@ async function main() {
         `${connection.user} es superusuario: la API debe usar un rol solo con permisos de datos (D4)`,
       );
     }
+
+    console.log(`\nEsquema de la API para el rol ${connection.user}:`);
+    for (const item of schema.checks) {
+      check(item.description, item.ok, item.detail);
+    }
+    for (const message of schema.warnings) warn(message);
+    const counts = Object.entries(schema.counts)
+      .map(([table, n]) => `${table}=${n === null ? 'n/d' : n}`)
+      .join(', ');
+    console.log(`  INFO  filas: ${counts}`);
   } catch (error) {
     check(
       'consulta de solo lectura',
@@ -159,7 +177,7 @@ async function main() {
 
   console.log(
     failures === 0
-      ? '\nResultado: PostgreSQL cumple los requisitos de A2.'
+      ? '\nResultado: PostgreSQL y el esquema cumplen los requisitos de la API.'
       : `\nResultado: ${failures} requisito(s) no se cumplen.`,
   );
   return failures === 0 ? 0 : 1;

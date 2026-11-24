@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
 import { apiKeyProblem, DaemonApiKey } from '../auth/daemon-api-key';
+import { requiredSamples } from '../alerts/anomaly-rules';
+import { AlertConfig, readAlertConfig } from './alert-config';
 import {
   ConfigError,
   createEnvReader,
@@ -36,11 +38,19 @@ export interface AppConfig {
   readonly corsOrigins: readonly string[];
   /** Clave compartida que exige POST /api/v1/reports. Nunca expone su valor. */
   readonly daemonApiKey: DaemonApiKey;
+  /**
+   * Clave de lectura opcional (B4). null: GET /api/v1/servers y GET /api/v1/alerts son
+   * públicos. Si está configurada, ambos exigen Authorization: Bearer con ella. Usa la misma
+   * clase que la clave del Daemon (solo guarda el hash SHA-256 y compara en tiempo constante).
+   */
+  readonly dashboardApiKey: DaemonApiKey | null;
   /** Reportes que se conservan por servidor (solo en el almacenamiento en memoria). */
   readonly reportHistoryLimit: number;
   /** Servidores distintos que se aceptan, en cualquier almacenamiento. */
   readonly maxServers: number;
   readonly storage: StorageConfig;
+  /** Umbrales y rachas de la detección de anomalías (B2), con cualquier almacenamiento. */
+  readonly alerts: AlertConfig;
 }
 
 // 3001 deja libre el puerto 3000 para el dashboard (Next.js).
@@ -129,6 +139,13 @@ export function loadAppConfig(env: Env = process.env): AppConfig {
     host: read('HOST', DEFAULT_HOST, parseHost),
     corsOrigins: read('CORS_ORIGINS', DEFAULT_CORS_ORIGINS, parseCorsOrigins),
     daemonApiKey: read('DAEMON_API_KEY', undefined, parseApiKey),
+    // Opcional: sin definir, la lectura es pública. Definida (aunque esté vacía), se valida con
+    // la misma política que DAEMON_API_KEY: una clave vacía o inválida es un error, nunca
+    // equivale a "sin autenticación".
+    dashboardApiKey:
+      env.DASHBOARD_API_KEY === undefined
+        ? null
+        : read('DASHBOARD_API_KEY', undefined, parseApiKey),
     reportHistoryLimit: read(
       'REPORT_HISTORY_LIMIT',
       String(DEFAULT_REPORT_HISTORY_LIMIT),
@@ -144,7 +161,39 @@ export function loadAppConfig(env: Env = process.env): AppConfig {
       storageKind === 'postgres'
         ? readPostgresConfig(read, issues)
         : Object.freeze({ kind: 'memory' as const }),
+    alerts: readAlertConfig(read),
   };
+
+  // B4: una clave no puede conceder los permisos de la otra. Se compara con el hash de
+  // DAEMON_API_KEY (en tiempo constante) y el motivo nunca incluye ninguno de los valores.
+  if (
+    config.daemonApiKey !== undefined &&
+    config.dashboardApiKey !== null &&
+    config.dashboardApiKey !== undefined &&
+    config.daemonApiKey.matches((env.DASHBOARD_API_KEY ?? '').trim())
+  ) {
+    issues.push(
+      'DASHBOARD_API_KEY: debe ser distinta de DAEMON_API_KEY (la clave de lectura no puede servir para escribir)',
+    );
+  }
+
+  // B3: con memoria, el historial por servidor debe alcanzar para la racha más larga del motor
+  // de anomalías; si no, las alertas de rendimiento nunca podrían abrirse o resolverse, sin
+  // aviso. Solo se comprueba si ambos valores son válidos. Con PostgreSQL no hace falta: la
+  // purga conserva siempre esa cantidad de muestras por servidor (retention.keepLatest).
+  if (
+    storageKind === 'memory' &&
+    config.reportHistoryLimit !== undefined &&
+    config.alerts.openAfterSamples !== undefined &&
+    config.alerts.resolveAfterSamples !== undefined
+  ) {
+    const needed = requiredSamples(config.alerts);
+    if (config.reportHistoryLimit < needed) {
+      issues.push(
+        `REPORT_HISTORY_LIMIT: con STORAGE=memory debe ser al menos ${needed} (la mayor de ALERT_OPEN_AFTER_SAMPLES y ALERT_RESOLVE_AFTER_SAMPLES) para poder detectar anomalías; se recibió ${config.reportHistoryLimit}`,
+      );
+    }
+  }
 
   // Si PostgreSQL se eligió por omisión y su configuración falla, se explica cómo evitarlo.
   if (

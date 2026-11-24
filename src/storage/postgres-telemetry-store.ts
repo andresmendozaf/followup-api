@@ -20,7 +20,8 @@ import {
 } from './telemetry-store';
 
 /** Versión del esquema (migraciones de db/migrations) que necesita esta versión de la API. */
-export const REQUIRED_SCHEMA_VERSION = 1;
+// 2: tabla alerts (B3).
+export const REQUIRED_SCHEMA_VERSION = 2;
 /** Tabla de control de Postgrator (N10). */
 export const DEFAULT_SCHEMA_TABLE = 'followup_migrations.schemaversion';
 
@@ -37,8 +38,11 @@ const PURGE_LOCK = 'followup:purge';
 
 // Un lote de muestras vencidas de un servidor (D7, D8):
 // - estrictamente anteriores al corte (una muestra justo en el corte se conserva), y
-// - nunca la última muestra del servidor, aunque esté vencida: un servidor inactivo sigue
-//   apareciendo, offline, con su última medición.
+// - nunca las `keepLatest` muestras más recientes del servidor ($4), aunque estén vencidas: un
+//   servidor inactivo sigue apareciendo, offline, con su última medición, y el motor de
+//   anomalías (B3) conserva las muestras que necesita para sus rachas. Con keepLatest = 1 es
+//   la regla original de A2 (la muestra $4 − 1 posiciones antes de la más reciente es la máxima).
+//   Si el servidor tiene menos de keepLatest muestras, no se borra ninguna.
 // Cada sentencia es su propia transacción; usa el índice de la clave primaria.
 const PURGE_BATCH_SQL = `
   DELETE FROM reports r
@@ -46,7 +50,10 @@ const PURGE_BATCH_SQL = `
     SELECT measured_at FROM reports
     WHERE daemon_id = $1
       AND measured_at < $2
-      AND measured_at < (SELECT max(measured_at) FROM reports WHERE daemon_id = $1)
+      AND measured_at < COALESCE((
+        SELECT measured_at FROM reports WHERE daemon_id = $1
+        ORDER BY measured_at DESC OFFSET $4 - 1 LIMIT 1
+      ), '-infinity'::timestamptz)
     ORDER BY measured_at
     LIMIT $3
   ) expired
@@ -110,6 +117,11 @@ export interface PostgresTelemetryStoreOptions {
     /** Cada cuánto se purga; 0 = sin purga automática (solo purgeExpired()). */
     readonly intervalMs?: number;
     readonly batchSize?: number;
+    /**
+     * Muestras más recientes de cada servidor que la purga nunca borra, aunque estén vencidas.
+     * Por defecto 1 (regla D8). La API usa la racha más larga del motor de anomalías (B3).
+     */
+    readonly keepLatest?: number;
   };
 }
 
@@ -199,7 +211,13 @@ export class PostgresTelemetryStore
   readonly #startupAttempts: number;
   readonly #startupDelayMs: number;
   readonly #retention:
-    | { days: number; clock: Clock; intervalMs: number; batchSize: number }
+    | {
+        days: number;
+        clock: Clock;
+        intervalMs: number;
+        batchSize: number;
+        keepLatest: number;
+      }
     | undefined;
   #purgeTimer: NodeJS.Timeout | undefined;
   #purging: Promise<PurgeResult> | undefined;
@@ -233,6 +251,7 @@ export class PostgresTelemetryStore
         clock,
         intervalMs = PURGE_INTERVAL_MS,
         batchSize = PURGE_BATCH_SIZE,
+        keepLatest = 1,
       } = retention;
       if (!Number.isInteger(days) || days < 1) {
         throw new RangeError(
@@ -244,12 +263,22 @@ export class PostgresTelemetryStore
           `retention.batchSize debe ser un entero positivo; se recibió ${batchSize}`,
         );
       }
-      this.#retention = { days, clock, intervalMs, batchSize };
+      if (!Number.isInteger(keepLatest) || keepLatest < 1) {
+        throw new RangeError(
+          `retention.keepLatest debe ser un entero positivo; se recibió ${keepLatest}`,
+        );
+      }
+      this.#retention = { days, clock, intervalMs, batchSize, keepLatest };
     }
     // Sin este manejador, el error de una conexión inactiva terminaría el proceso.
     pool.on('error', (error) =>
       this.#logger.warn(toStorageError(error, 'una conexión inactiva').message),
     );
+  }
+
+  /** Pool que usa (y que cierra al detenerse); lo comparte con PostgresAlertStore. */
+  get pool(): Pool {
+    return this.#pool;
   }
 
   /**
@@ -344,10 +373,12 @@ export class PostgresTelemetryStore
     days,
     clock,
     batchSize,
+    keepLatest,
   }: {
     days: number;
     clock: Clock;
     batchSize: number;
+    keepLatest: number;
   }): Promise<PurgeResult> {
     const cutoff = new Date(
       clock.now().getTime() - days * DAY_MS,
@@ -379,6 +410,7 @@ export class PostgresTelemetryStore
             daemonId,
             cutoff,
             batchSize,
+            keepLatest,
           ]);
           deletedReports += rowCount ?? 0;
           if ((rowCount ?? 0) < batchSize) break;

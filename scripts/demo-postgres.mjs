@@ -143,6 +143,8 @@ async function cleanup() {
   await client.connect();
   try {
     await client.query('BEGIN');
+    // Primero sus alertas (B3): la clave foránea impide borrar un servidor que las tenga.
+    await client.query('DELETE FROM alerts WHERE daemon_id = $1', [DAEMON_ID]);
     const reports = await client.query(
       'DELETE FROM reports WHERE daemon_id = $1',
       [DAEMON_ID],
