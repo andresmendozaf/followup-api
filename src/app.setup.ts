@@ -35,15 +35,20 @@ export function createValidationPipe(): ValidationPipe {
 
 /**
  * CORS solo para los orígenes configurados, sin comodines ni credenciales de navegador
- * (cookies): el dashboard solo lee GET /api/v1/servers.
+ * (cookies). B4 (H7): el navegador del dashboard solo lee, así que se permite únicamente GET
+ * (la verificación previa OPTIONS la responde el propio middleware). No se autoriza ningún
+ * encabezado adicional: la consulta actual del dashboard (GET con Accept) es una solicitud
+ * simple, y negar Authorization impide que una página envíe DASHBOARD_API_KEY desde el
+ * navegador, donde quedaría expuesta: esa clave es solo para el servidor de Next.js.
  * CORS no autentica: solo indica al navegador qué páginas pueden leer las respuestas;
- * cualquier cliente que no sea un navegador (curl, el Daemon) lo ignora.
+ * cualquier cliente que no sea un navegador (curl, el Daemon, el servidor de Next.js) lo ignora.
  */
 export function createCorsOptions(origins: readonly string[]): CorsOptions {
   return {
     origin: [...origins],
-    methods: ['GET', 'POST'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    methods: ['GET'],
+    // Lista vacía y no omitida: sin ella, el middleware reflejaría cualquier encabezado pedido.
+    allowedHeaders: [],
     credentials: false,
     maxAge: 600,
   };

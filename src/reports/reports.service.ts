@@ -3,9 +3,11 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
+import { AlertsService } from '../alerts/alerts.service';
 import { CLOCK, type Clock } from '../common/clock';
 import {
   type SaveReportResult,
@@ -45,11 +47,18 @@ export class ReportsService {
   constructor(
     @Inject(TELEMETRY_STORE) private readonly store: TelemetryStore,
     @Inject(CLOCK) private readonly clock: Clock,
+    // Opcional: sin él (pruebas unitarias del servicio) no se evalúan alertas.
+    @Optional()
+    @Inject(AlertsService)
+    private readonly alerts?: AlertsService,
   ) {}
 
   /**
    * Aplica las reglas temporales, guarda el reporte y traduce el resultado del
    * almacenamiento. Lanza 422, 409 o 503 cuando el reporte no se acepta.
+   * Después evalúa las alertas (B3) solo si el reporte es nuevo y es la muestra más reciente:
+   * ni los duplicados ni los reportes desordenados cambian las alertas. Esa evaluación nunca
+   * lanza, así que no altera la respuesta de un reporte ya guardado.
    */
   async receive(dto: ServerReportDto): Promise<ReportReceipt> {
     const now = this.clock.now();
@@ -57,7 +66,11 @@ export class ReportsService {
     this.#assertTimeRules(report, now);
 
     const result = await this.store.saveReport(report);
-    return this.#toReceipt(report, result);
+    const receipt = this.#toReceipt(report, result);
+    if (result.outcome === 'created' && result.latest) {
+      await this.alerts?.onReportAccepted(report);
+    }
+    return receipt;
   }
 
   #toStoredReport(dto: ServerReportDto, now: Date): StoredReport {

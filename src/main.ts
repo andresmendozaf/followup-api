@@ -72,7 +72,15 @@ async function bootstrap(): Promise<void> {
       `HOST=${config.host} no es una dirección local: la API es accesible desde la red.`,
     );
   }
-  logger.log(`CORS permitido para: ${config.corsOrigins.join(', ')}.`);
+  logger.log(
+    `CORS permitido para: ${config.corsOrigins.join(', ')} (solo GET).`,
+  );
+  // Solo si está configurada, nunca su valor.
+  logger.log(
+    config.dashboardApiKey === null
+      ? 'Lectura pública: GET /api/v1/servers y GET /api/v1/alerts no exigen clave (DASHBOARD_API_KEY no configurada).'
+      : 'Lectura protegida: GET /api/v1/servers y GET /api/v1/alerts exigen DASHBOARD_API_KEY.',
+  );
   if (config.storage.kind === 'postgres') {
     const { connection } = config.storage;
     // Sin la contraseña: solo usuario, servidor y base.
