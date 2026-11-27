@@ -54,23 +54,58 @@ describe('CORS (e2e)', () => {
       expect(response.headers['access-control-allow-origin']).toBeUndefined();
     });
 
-    it('responde la verificación previa (preflight) de un origen permitido', async () => {
+    // B4 (H7): desde el navegador solo se lee.
+    it.each(['/api/v1/servers', '/api/v1/alerts'])(
+      'responde la verificación previa (preflight) de un GET a %s desde un origen permitido',
+      async (path) => {
+        const response = await request(app.getHttpServer())
+          .options(path)
+          .set('Origin', DASHBOARD)
+          .set('Access-Control-Request-Method', 'GET')
+          .expect(204);
+
+        expect(response.headers['access-control-allow-origin']).toBe(DASHBOARD);
+        expect(response.headers['access-control-allow-methods']).toBe('GET');
+        expect(response.headers['access-control-max-age']).toBe('600');
+        expect(
+          response.headers['access-control-allow-credentials'],
+        ).toBeUndefined();
+      },
+    );
+
+    it('B4: no autoriza POST desde el navegador (el Daemon no usa CORS)', async () => {
       const response = await request(app.getHttpServer())
         .options('/api/v1/reports')
         .set('Origin', DASHBOARD)
         .set('Access-Control-Request-Method', 'POST')
-        .set('Access-Control-Request-Headers', 'content-type,authorization')
-        .expect(204);
+        .set('Access-Control-Request-Headers', 'content-type,authorization');
 
-      expect(response.headers['access-control-allow-origin']).toBe(DASHBOARD);
-      expect(response.headers['access-control-allow-methods']).toBe('GET,POST');
-      expect(response.headers['access-control-allow-headers']).toBe(
-        'Content-Type,Authorization',
+      expect(response.headers['access-control-allow-methods']).toBe('GET');
+      expect(response.headers['access-control-allow-methods']).not.toContain(
+        'POST',
       );
-      expect(response.headers['access-control-max-age']).toBe('600');
-      expect(
-        response.headers['access-control-allow-credentials'],
-      ).toBeUndefined();
+    });
+
+    it('B4: no autoriza el encabezado Authorization desde el navegador (la clave de lectura es solo para el servidor)', async () => {
+      const response = await request(app.getHttpServer())
+        .options('/api/v1/alerts')
+        .set('Origin', DASHBOARD)
+        .set('Access-Control-Request-Method', 'GET')
+        .set('Access-Control-Request-Headers', 'authorization');
+
+      // Sin Access-Control-Allow-Headers, el navegador cancela la solicitud con la clave.
+      expect(response.headers['access-control-allow-headers']).toBeUndefined();
+    });
+
+    it('B4: la consulta actual del dashboard (GET con Accept, solicitud simple) sigue permitida', async () => {
+      for (const path of ['/api/v1/servers', '/api/v1/alerts']) {
+        const response = await request(app.getHttpServer())
+          .get(path)
+          .set('Origin', DASHBOARD)
+          .set('Accept', 'application/json')
+          .expect(200);
+        expect(response.headers['access-control-allow-origin']).toBe(DASHBOARD);
+      }
     });
 
     it('la verificación previa de un origen no permitido no autoriza nada', async () => {

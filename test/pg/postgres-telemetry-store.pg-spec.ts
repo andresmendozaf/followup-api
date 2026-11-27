@@ -22,7 +22,9 @@ let schema: string;
 
 async function truncate(): Promise<void> {
   await withTestClient((client) =>
-    client.query(`TRUNCATE ${schema}.reports, ${schema}.servers`),
+    client.query(
+      `TRUNCATE ${schema}.alerts, ${schema}.reports, ${schema}.servers`,
+    ),
   );
 }
 

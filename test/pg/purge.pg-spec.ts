@@ -48,6 +48,7 @@ async function openStore(
   options: {
     batchSize?: number;
     intervalMs?: number;
+    keepLatest?: number;
     target?: { host: string; port: number };
   } = {},
 ): Promise<PostgresTelemetryStore> {
@@ -61,6 +62,7 @@ async function openStore(
       clock,
       intervalMs: options.intervalMs ?? 0,
       batchSize: options.batchSize,
+      keepLatest: options.keepLatest,
     },
   });
   await store.onModuleInit();
@@ -94,7 +96,9 @@ afterEach(async () => {
   for (const store of stores) await store.onModuleDestroy().catch(() => {});
   stores = [];
   await withTestClient((client) =>
-    client.query(`TRUNCATE ${schema}.reports, ${schema}.servers`),
+    client.query(
+      `TRUNCATE ${schema}.alerts, ${schema}.reports, ${schema}.servers`,
+    ),
   );
 });
 
@@ -135,6 +139,68 @@ describe('purga del historial (A2.6, D7 y D8)', () => {
     const servers = await store.listServers();
     expect(servers.map((s) => s.daemonId)).toEqual(['inactivo', 'una-sola']);
     expect(servers[0].latestReport.resources.timestamp).toBe(old[2]);
+  });
+
+  it('B3: con keepLatest conserva las N muestras más recientes de cada servidor, aunque estén vencidas', async () => {
+    const store = await openStore({ keepLatest: 5, batchSize: 2 });
+    // 8 muestras vencidas (10 a 3 días antes del corte) y un servidor con solo 3 muestras.
+    const old = [-10, -9, -8, -7, -6, -5, -4, -3].map((days) =>
+      plus(CUTOFF, days * DAY_MS),
+    );
+    for (const iso of old) await store.saveReport(at('rachas', iso));
+    const few = [-9, -8, -7].map((days) => plus(CUTOFF, days * DAY_MS));
+    for (const iso of few) await store.saveReport(at('pocas', iso));
+
+    expect((await store.purgeExpired()).deletedReports).toBe(3);
+
+    expect(await timestamps('rachas')).toEqual(old.slice(3));
+    // Menos de keepLatest muestras: no se borra ninguna.
+    expect(await timestamps('pocas')).toEqual(few);
+    // Idempotente.
+    expect((await store.purgeExpired()).deletedReports).toBe(0);
+  });
+
+  it('B3: con keepLatest las muestras posteriores al corte siguen sin purgarse', async () => {
+    const store = await openStore({ keepLatest: 2 });
+    const times = [-3, -2, -1, 1, 2].map((days) => plus(CUTOFF, days * DAY_MS));
+    for (const iso of times) await store.saveReport(at('mixto', iso));
+    expect((await store.purgeExpired()).deletedReports).toBe(3);
+    expect(await timestamps('mixto')).toEqual(times.slice(3));
+  });
+
+  it('B3: la purga no borra alertas', async () => {
+    const store = await openStore({ keepLatest: 1 });
+    const iso = plus(CUTOFF, -10 * DAY_MS);
+    await store.saveReport(at('con-alerta', iso));
+    await store.saveReport(at('con-alerta', plus(CUTOFF, -5 * DAY_MS)));
+    await withTestClient((client) =>
+      client.query(
+        `INSERT INTO ${schema}.alerts (id, daemon_id, kind, severity, status, detected_at, resolved_at)
+         VALUES (gen_random_uuid(), 'con-alerta', 'offline', 'critical', 'resolved', $1, $1)`,
+        [iso],
+      ),
+    );
+    expect((await store.purgeExpired()).deletedReports).toBe(1);
+    const { rows } = await withTestClient((client) =>
+      client.query(`SELECT count(*)::int AS n FROM ${schema}.alerts`),
+    );
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('rechaza un keepLatest inválido', async () => {
+    const pool = createTestPool(schema);
+    try {
+      expect(
+        () =>
+          new PostgresTelemetryStore({
+            pool,
+            maxServers: 1,
+            retention: { days: 30, clock, keepLatest: 0 },
+          }),
+      ).toThrow('retention.keepLatest debe ser un entero positivo');
+    } finally {
+      await pool.end();
+    }
   });
 
   it('no altera la tabla servers ni, por lo tanto, el estado online/offline', async () => {

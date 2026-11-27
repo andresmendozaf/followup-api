@@ -1,6 +1,17 @@
 import { inspect } from 'node:util';
 import { TEST_API_KEY } from '../../test/support/test-config';
+import { evaluateAnomalies } from '../alerts/anomaly-rules';
 import {
+  ALERT_ENV_NAMES,
+  DEFAULT_ALERT_CPU_THRESHOLD,
+  DEFAULT_ALERT_DISK_THRESHOLD,
+  DEFAULT_ALERT_MEMORY_THRESHOLD,
+  DEFAULT_ALERT_OPEN_AFTER_SAMPLES,
+  DEFAULT_ALERT_RESOLVE_AFTER_SAMPLES,
+  DEFAULT_ALERT_SWEEP_INTERVAL_MS,
+} from './alert-config';
+import {
+  AppConfig,
   ConfigError,
   DEFAULT_CORS_ORIGINS,
   DEFAULT_HOST,
@@ -86,7 +97,12 @@ describe('loadAppConfig', () => {
       (name) => {
         const key =
           name === 'REPORT_HISTORY_LIMIT' ? 'reportHistoryLimit' : 'maxServers';
-        expect(load({ [name]: '1' })[key]).toBe(1);
+        // B3: con memoria, un historial de 1 exige rachas de 1 (validación cruzada).
+        const rachas = {
+          ALERT_OPEN_AFTER_SAMPLES: '1',
+          ALERT_RESOLVE_AFTER_SAMPLES: '1',
+        };
+        expect(load({ [name]: '1', ...rachas })[key]).toBe(1);
         expect(load({ [name]: '10000' })[key]).toBe(10000);
       },
     );
@@ -195,6 +211,61 @@ describe('loadAppConfig', () => {
       expect(
         issuesOf(() => load({ CORS_ORIGINS: 'http://localhost:3000/' }))[0],
       ).toContain('"http://localhost:3000"');
+    });
+  });
+
+  describe('DASHBOARD_API_KEY (B4, lectura opcional)', () => {
+    const READ_KEY = 'lectura-ficticia-de-prueba-9876543210-QRSTuvw';
+
+    it('ausente: lectura pública (dashboardApiKey = null)', () => {
+      expect(load().dashboardApiKey).toBeNull();
+    });
+
+    it('válida: se guarda solo su hash y se reconoce en tiempo constante', () => {
+      const { dashboardApiKey } = load({ DASHBOARD_API_KEY: READ_KEY });
+      expect(dashboardApiKey?.matches(READ_KEY)).toBe(true);
+      expect(dashboardApiKey?.matches(TEST_API_KEY)).toBe(false);
+      expect(String(dashboardApiKey)).toBe('[clave oculta]');
+    });
+
+    it('definida pero vacía es un error, nunca equivale a lectura pública', () => {
+      expect(issuesOf(() => load({ DASHBOARD_API_KEY: '' }))).toEqual([
+        'DASHBOARD_API_KEY: está definida pero vacía',
+      ]);
+      expect(issuesOf(() => load({ DASHBOARD_API_KEY: '   ' }))).toEqual([
+        'DASHBOARD_API_KEY: está definida pero vacía',
+      ]);
+    });
+
+    it.each([
+      ['de 31 caracteres', 'abcdefghijklmnopqrstuvwxyz01234', 'entre 32 y 256'],
+      ['con espacios', 'abcdefghij klmnopqrstuvwxyz0123456', 'solo admite'],
+      ['trivial', 'ab'.repeat(20), 'demasiado simple'],
+    ])(
+      'rechaza una clave %s con la política de DAEMON_API_KEY',
+      (_c, key, reason) => {
+        const issues = issuesOf(() => load({ DASHBOARD_API_KEY: key }));
+        expect(issues).toHaveLength(1);
+        expect(issues[0]).toMatch(/^DASHBOARD_API_KEY: /);
+        expect(issues[0]).toContain(reason);
+      },
+    );
+
+    it('rechaza que sea idéntica a DAEMON_API_KEY (también con espacios alrededor)', () => {
+      for (const value of [TEST_API_KEY, ` ${TEST_API_KEY} `]) {
+        expect(issuesOf(() => load({ DASHBOARD_API_KEY: value }))).toEqual([
+          'DASHBOARD_API_KEY: debe ser distinta de DAEMON_API_KEY (la clave de lectura no puede servir para escribir)',
+        ]);
+      }
+    });
+
+    it('los errores y la configuración nunca revelan la clave', () => {
+      const secret = 'SECRETO-lectura con espacio-que-no-debe-aparecer';
+      const issues = issuesOf(() => load({ DASHBOARD_API_KEY: secret }));
+      expect(issues.join('\n')).not.toContain('SECRETO');
+      const config = load({ DASHBOARD_API_KEY: READ_KEY });
+      expect(JSON.stringify(config)).not.toContain(READ_KEY);
+      expect(inspect(config, { depth: 5 })).not.toContain(READ_KEY);
     });
   });
 
@@ -355,6 +426,209 @@ describe('loadAppConfig', () => {
       expect(JSON.stringify(config)).not.toContain(POSTGRES_ENV.PGPASSWORD);
       expect(inspect(config, { depth: 10 })).not.toContain(
         POSTGRES_ENV.PGPASSWORD,
+      );
+    });
+  });
+
+  describe('detección de anomalías (ALERT_*)', () => {
+    it('usa los valores aprobados por defecto', () => {
+      expect(load().alerts).toEqual({
+        thresholds: { cpu: 85, memory: 85, disk: 90 },
+        openAfterSamples: 5,
+        resolveAfterSamples: 3,
+        sweepIntervalMs: 15_000,
+      });
+      expect(DEFAULT_ALERT_CPU_THRESHOLD).toBe(85);
+      expect(DEFAULT_ALERT_MEMORY_THRESHOLD).toBe(85);
+      expect(DEFAULT_ALERT_DISK_THRESHOLD).toBe(90);
+      expect(DEFAULT_ALERT_OPEN_AFTER_SAMPLES).toBe(5);
+      expect(DEFAULT_ALERT_RESOLVE_AFTER_SAMPLES).toBe(3);
+      expect(DEFAULT_ALERT_SWEEP_INTERVAL_MS).toBe(15_000);
+    });
+
+    it('lee los valores indicados e ignora los espacios alrededor', () => {
+      expect(
+        load({
+          ALERT_CPU_THRESHOLD: '70',
+          ALERT_MEMORY_THRESHOLD: ' 75 ',
+          ALERT_DISK_THRESHOLD: '95',
+          ALERT_OPEN_AFTER_SAMPLES: '2',
+          ALERT_RESOLVE_AFTER_SAMPLES: '4',
+          ALERT_SWEEP_INTERVAL_MS: '5000',
+        }).alerts,
+      ).toEqual({
+        thresholds: { cpu: 70, memory: 75, disk: 95 },
+        openAfterSamples: 2,
+        resolveAfterSamples: 4,
+        sweepIntervalMs: 5000,
+      });
+    });
+
+    const LIMITS = [
+      [
+        'ALERT_CPU_THRESHOLD',
+        1,
+        100,
+        (c: AppConfig) => c.alerts.thresholds.cpu,
+      ],
+      [
+        'ALERT_MEMORY_THRESHOLD',
+        1,
+        100,
+        (c: AppConfig) => c.alerts.thresholds.memory,
+      ],
+      [
+        'ALERT_DISK_THRESHOLD',
+        1,
+        100,
+        (c: AppConfig) => c.alerts.thresholds.disk,
+      ],
+      [
+        'ALERT_OPEN_AFTER_SAMPLES',
+        1,
+        100,
+        (c: AppConfig) => c.alerts.openAfterSamples,
+      ],
+      [
+        'ALERT_RESOLVE_AFTER_SAMPLES',
+        1,
+        100,
+        (c: AppConfig) => c.alerts.resolveAfterSamples,
+      ],
+      [
+        'ALERT_SWEEP_INTERVAL_MS',
+        1000,
+        3_600_000,
+        (c: AppConfig) => c.alerts.sweepIntervalMs,
+      ],
+    ] as const;
+
+    it.each(LIMITS)(
+      'acepta %s en sus límites %i y %i',
+      (name, min, max, get) => {
+        expect(get(load({ [name]: String(min) }))).toBe(min);
+        expect(get(load({ [name]: String(max) }))).toBe(max);
+      },
+    );
+
+    it.each(LIMITS)(
+      'rechaza %s fuera de rango, decimal o no numérico',
+      (name, min, max) => {
+        for (const raw of [
+          String(min - 1),
+          String(max + 1),
+          '85.5',
+          '-5',
+          'alto',
+          '1e2',
+        ]) {
+          expect(issuesOf(() => load({ [name]: raw }))).toEqual([
+            `${name}: debe ser un entero entre ${min} y ${max}; se recibió ${JSON.stringify(raw)}`,
+          ]);
+        }
+      },
+    );
+
+    it.each(ALERT_ENV_NAMES)('rechaza %s definida pero vacía', (name) => {
+      expect(issuesOf(() => load({ [name]: ' ' }))).toEqual([
+        `${name}: está definida pero vacía`,
+      ]);
+    });
+
+    it('informa todos los problemas de alertas a la vez, junto con los demás', () => {
+      expect(
+        issuesOf(() =>
+          loadAppConfig({
+            STORAGE: 'memory',
+            ALERT_CPU_THRESHOLD: '0',
+            ALERT_OPEN_AFTER_SAMPLES: 'x',
+            ALERT_SWEEP_INTERVAL_MS: '999',
+          }),
+        ),
+      ).toEqual([
+        'DAEMON_API_KEY: es obligatoria',
+        expect.stringMatching(/^ALERT_CPU_THRESHOLD: /),
+        expect.stringMatching(/^ALERT_OPEN_AFTER_SAMPLES: /),
+        expect.stringMatching(/^ALERT_SWEEP_INTERVAL_MS: /),
+      ]);
+    });
+
+    it('se valida también con STORAGE=postgres', () => {
+      const issues = issuesOf(() =>
+        loadAppConfig({
+          DAEMON_API_KEY: TEST_API_KEY,
+          STORAGE: 'postgres',
+          PGDATABASE: 'followup',
+          PGUSER: 'followup_app',
+          PGPASSWORD: 'contraseña-de-prueba',
+          ALERT_DISK_THRESHOLD: '101',
+        }),
+      );
+      expect(issues).toEqual([
+        'ALERT_DISK_THRESHOLD: debe ser un entero entre 1 y 100; se recibió "101"',
+      ]);
+    });
+
+    describe('validación cruzada con REPORT_HISTORY_LIMIT (B3)', () => {
+      it('con memoria, el historial debe alcanzar para la racha más larga', () => {
+        expect(issuesOf(() => load({ REPORT_HISTORY_LIMIT: '4' }))).toEqual([
+          'REPORT_HISTORY_LIMIT: con STORAGE=memory debe ser al menos 5 (la mayor de ALERT_OPEN_AFTER_SAMPLES y ALERT_RESOLVE_AFTER_SAMPLES) para poder detectar anomalías; se recibió 4',
+        ]);
+        expect(load({ REPORT_HISTORY_LIMIT: '5' }).reportHistoryLimit).toBe(5);
+      });
+
+      it('usa la mayor de las dos rachas', () => {
+        const env = {
+          ALERT_OPEN_AFTER_SAMPLES: '2',
+          ALERT_RESOLVE_AFTER_SAMPLES: '8',
+        };
+        expect(
+          issuesOf(() => load({ ...env, REPORT_HISTORY_LIMIT: '7' }))[0],
+        ).toMatch(/^REPORT_HISTORY_LIMIT: .* al menos 8 /);
+        expect(
+          load({ ...env, REPORT_HISTORY_LIMIT: '8' }).reportHistoryLimit,
+        ).toBe(8);
+      });
+
+      it('la configuración predeterminada (2880 y 5/3) es válida', () => {
+        expect(load().reportHistoryLimit).toBe(2880);
+      });
+
+      it('no se aplica con STORAGE=postgres, que ignora REPORT_HISTORY_LIMIT', () => {
+        const config = loadAppConfig({
+          DAEMON_API_KEY: TEST_API_KEY,
+          STORAGE: 'postgres',
+          PGDATABASE: 'followup',
+          PGUSER: 'followup_app',
+          PGPASSWORD: 'contraseña-de-prueba',
+          REPORT_HISTORY_LIMIT: '1',
+        });
+        expect(config.reportHistoryLimit).toBe(1);
+      });
+
+      it('no agrega un problema derivado si alguno de los valores ya es inválido', () => {
+        expect(
+          issuesOf(() =>
+            load({ REPORT_HISTORY_LIMIT: '0', ALERT_OPEN_AFTER_SAMPLES: '9' }),
+          ),
+        ).toEqual([
+          expect.stringMatching(/^REPORT_HISTORY_LIMIT: debe ser un entero/),
+        ]);
+        expect(
+          issuesOf(() =>
+            load({ REPORT_HISTORY_LIMIT: '2', ALERT_OPEN_AFTER_SAMPLES: 'x' }),
+          ),
+        ).toEqual([expect.stringMatching(/^ALERT_OPEN_AFTER_SAMPLES: /)]);
+      });
+    });
+
+    it('la configuración de alertas es inmutable y apta para el motor de anomalías', () => {
+      const { alerts } = load();
+      expect(Object.isFrozen(alerts)).toBe(true);
+      expect(Object.isFrozen(alerts.thresholds)).toBe(true);
+      // Se entrega tal cual a evaluateAnomalies, sin adaptaciones.
+      expect(evaluateAnomalies([], new Set(), alerts).decisions).toHaveLength(
+        3,
       );
     });
   });

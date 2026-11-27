@@ -68,12 +68,13 @@ describe('npm run db:migrate (PostgreSQL)', () => {
     const first = await runMigrate(['--test', '--schema', name]);
     expect(first.code).toBe(0);
     expect(first.output).toContain('aplicando 1.do.esquema-inicial');
-    expect(first.output).toContain('el esquema está en la versión 1');
+    expect(first.output).toContain('aplicando 2.do.alertas');
+    expect(first.output).toContain('el esquema está en la versión 2');
 
     const second = await runMigrate(['--test', '--schema', name]);
     expect(second.code).toBe(0);
     expect(second.output).toContain('Sin migraciones pendientes');
-    expect(await versionsOf(name)).toEqual([0, 1]);
+    expect(await versionsOf(name)).toEqual([0, 1, 2]);
 
     const tables = await withTestClient(async (client) => {
       const { rows } = await client.query<{ relname: string }>(
@@ -83,7 +84,60 @@ describe('npm run db:migrate (PostgreSQL)', () => {
       );
       return rows.map((row) => row.relname);
     });
-    expect(tables).toEqual(['reports', 'schemaversion', 'servers']);
+    expect(tables).toEqual(['alerts', 'reports', 'schemaversion', 'servers']);
+  });
+
+  it('002 crea alerts con sus restricciones e índices, sin modificar servers ni reports', async () => {
+    const name = schema('alertas');
+    expect((await runMigrate(['--test', '--schema', name])).code).toBe(0);
+
+    const { constraints, indexes, columns } = await withTestClient(
+      async (client) => {
+        const c = await client.query<{ conname: string }>(
+          // PostgreSQL 18 también registra los NOT NULL (contype 'n'): se excluyen.
+          `SELECT conname FROM pg_constraint
+           WHERE conrelid = to_regclass($1) AND contype <> 'n' ORDER BY conname`,
+          [`${name}.alerts`],
+        );
+        const i = await client.query<{ indexdef: string }>(
+          `SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = 'alerts'
+           ORDER BY indexname`,
+          [name],
+        );
+        const cols = await client.query<{ table_name: string; n: string }>(
+          `SELECT table_name, count(*)::text AS n FROM information_schema.columns
+           WHERE table_schema = $1 GROUP BY table_name ORDER BY table_name`,
+          [name],
+        );
+        return {
+          constraints: c.rows.map((r) => r.conname),
+          indexes: i.rows.map((r) => r.indexdef.replace(`${name}.`, '')),
+          columns: Object.fromEntries(
+            cols.rows.map((r) => [r.table_name, Number(r.n)]),
+          ),
+        };
+      },
+    );
+    expect(constraints).toEqual([
+      'alerts_kind',
+      'alerts_observed_value_range',
+      'alerts_pkey',
+      'alerts_resolution',
+      'alerts_resolved_after_detected',
+      'alerts_server_fkey',
+      'alerts_severity',
+      'alerts_status',
+      'alerts_threshold_range',
+      'alerts_values',
+    ]);
+    expect(indexes).toEqual([
+      'CREATE INDEX alerts_by_server ON alerts USING btree (daemon_id, detected_at DESC)',
+      'CREATE INDEX alerts_by_status ON alerts USING btree (status, detected_at DESC)',
+      "CREATE UNIQUE INDEX alerts_one_active ON alerts USING btree (daemon_id, kind) WHERE (status = 'active'::text)",
+      'CREATE UNIQUE INDEX alerts_pkey ON alerts USING btree (id)',
+    ]);
+    // servers y reports conservan exactamente las columnas de la 001.
+    expect(columns).toMatchObject({ alerts: 9, reports: 10, servers: 4 });
   });
 
   it('atomicidad: si una migración falla no queda ninguna aplicada, ni siquiera el esquema', async () => {

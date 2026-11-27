@@ -2,9 +2,14 @@ import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { Pool } from 'pg';
 import { AppModule } from './../src/app.module';
+import { ALERT_STORE } from './../src/storage/alert-store';
+import { InMemoryAlertStore } from './../src/storage/in-memory-alert-store';
 import { InMemoryTelemetryStore } from './../src/storage/in-memory-telemetry-store';
+import { PostgresAlertStore } from './../src/storage/postgres-alert-store';
 import { PostgresTelemetryStore } from './../src/storage/postgres-telemetry-store';
+import { PG_POOL } from './../src/storage/storage.module';
 import {
   StorageUnavailableError,
   TELEMETRY_STORE,
@@ -37,6 +42,8 @@ describe('Selección del almacenamiento (e2e)', () => {
 
     it('usa InMemoryTelemetryStore sin necesitar PostgreSQL', async () => {
       expect(app.get(TELEMETRY_STORE)).toBeInstanceOf(InMemoryTelemetryStore);
+      expect(app.get(ALERT_STORE)).toBeInstanceOf(InMemoryAlertStore);
+      expect(app.get(PG_POOL)).toBeNull();
       await request(app.getHttpServer())
         .get('/api/v1/servers')
         .expect(200)
@@ -55,6 +62,24 @@ describe('Selección del almacenamiento (e2e)', () => {
       );
       // Sin init() no hubo conexiones; close() cierra el pool vacío.
       await moduleRef.close();
+    });
+
+    it('la telemetría y las alertas comparten un único pool (B3)', async () => {
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule.register(testConfig(POSTGRES_ENV))],
+      }).compile();
+
+      const pool = moduleRef.get<Pool>(PG_POOL);
+      const telemetry = moduleRef.get<PostgresTelemetryStore>(TELEMETRY_STORE);
+      const alerts = moduleRef.get<PostgresAlertStore>(ALERT_STORE);
+      expect(pool).toBeInstanceOf(Pool);
+      expect(alerts).toBeInstanceOf(PostgresAlertStore);
+      expect(telemetry.pool).toBe(pool);
+      expect(alerts.pool).toBe(pool);
+      // Ninguna conexión abierta al construir; el almacenamiento de telemetría cierra el pool.
+      expect(pool.totalCount).toBe(0);
+      await moduleRef.close();
+      expect(pool.ending).toBe(true);
     });
 
     it('si PostgreSQL no responde, el arranque reintenta y falla con StorageUnavailableError, sin la contraseña', async () => {
