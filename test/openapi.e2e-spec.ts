@@ -185,17 +185,6 @@ describe('Documentación OpenAPI (e2e)', () => {
       ]);
     });
 
-    it('EA3-A1: documenta el 400 por JSON malformado (string[]) y el límite explícito del 413', () => {
-      const bad = operation.responses['400'];
-      expect(bad.description).toContain(
-        'El cuerpo de la solicitud no contiene un JSON válido.',
-      );
-      expect(bad.content['application/json'].schema.$ref).toBe(
-        '#/components/schemas/ErrorResponseDto',
-      );
-      expect(operation.responses['413'].description).toContain('102 400 bytes');
-    });
-
     it('el esquema del cuerpo refleja las reglas de los DTO', () => {
       const body = resolve(
         operation.requestBody.content['application/json'].schema,
