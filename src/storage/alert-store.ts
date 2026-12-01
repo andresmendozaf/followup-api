@@ -63,9 +63,26 @@ export interface ListAlertsQuery {
   readonly from?: string;
   /** Límite superior inclusivo de detectedAt (ISO 8601). */
   readonly to?: string;
+  /**
+   * Solapamiento (EA3-A4): alertas cuyo período de actividad [detectedAt, resolvedAt) (abierto si
+   * sigue activa) se cruza con [activeFrom, activeTo). Ver overlapsActivePeriod. Se combina (Y
+   * lógico) con from/to, que siguen filtrando solo por detectedAt.
+   */
+  readonly activeFrom?: string;
+  readonly activeTo?: string;
   /** Máximo de alertas (entero positivo); las más recientes por detectedAt. */
   readonly limit?: number;
+  /**
+   * Posición exclusiva (EA3-A3, cursor de /alerts): solo alertas posteriores a ella en el orden
+   * detectedAt descendente e id descendente, es decir, con (detectedAt, id) < (after.detectedAt,
+   * after.id). La alerta de la posición no necesita existir.
+   */
+  readonly after?: { readonly detectedAt: string; readonly id: string };
 }
+
+/** UUID en minúsculas: la forma en que la API genera los id y PostgreSQL los devuelve. */
+const UUID_LOWER =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * Valida y normaliza los filtros del historial, igual en todas las implementaciones:
@@ -75,7 +92,7 @@ export interface ListAlertsQuery {
 export function normalizeListAlertsQuery(
   query: ListAlertsQuery,
 ): ListAlertsQuery {
-  const { limit, from, to } = query;
+  const { limit, from, to, activeFrom, activeTo } = query;
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
     throw new RangeError(
       `limit debe ser un entero positivo; se recibió ${limit}`,
@@ -89,7 +106,65 @@ export function normalizeListAlertsQuery(
     }
     return new Date(time).toISOString();
   };
-  return { ...query, from: instant('from', from), to: instant('to', to) };
+  let after: ListAlertsQuery['after'];
+  if (query.after !== undefined) {
+    if (!UUID_LOWER.test(query.after.id)) {
+      throw new RangeError('after.id debe ser un UUID en minúsculas');
+    }
+    after = {
+      detectedAt: instant('after.detectedAt', query.after.detectedAt) as string,
+      id: query.after.id,
+    };
+  }
+  return {
+    ...query,
+    from: instant('from', from),
+    to: instant('to', to),
+    activeFrom: instant('activeFrom', activeFrom),
+    activeTo: instant('activeTo', activeTo),
+    after,
+  };
+}
+
+/**
+ * Solapamiento temporal (EA3-A4), igual en memoria y en PostgreSQL. El período de actividad de una
+ * alerta es [detectedAt, resolvedAt), abierto mientras sigue activa; el de la consulta es
+ * [activeFrom, activeTo), y cualquiera de los dos extremos puede faltar (sin límite):
+ * - detectedAt < activeTo: una alerta detectada exactamente en activeTo queda fuera;
+ * - resolvedAt > activeFrom, o sin resolver: una resuelta exactamente en activeFrom queda fuera;
+ * - duración cero (resolvedAt = detectedAt, posible si el reloj retrocedió): su período está vacío,
+ *   así que se trata como un instante y se incluye si activeFrom ≤ detectedAt < activeTo.
+ * Fechas ISO normalizadas, comparadas como texto.
+ */
+export function overlapsActivePeriod(
+  alert: { readonly detectedAt: string; readonly resolvedAt: string | null },
+  activeFrom: string | undefined,
+  activeTo: string | undefined,
+): boolean {
+  const { detectedAt, resolvedAt } = alert;
+  const startsBeforeEnd = activeTo === undefined || detectedAt < activeTo;
+  const endsAfterStart =
+    activeFrom === undefined ||
+    resolvedAt === null ||
+    resolvedAt > activeFrom ||
+    (resolvedAt === detectedAt && detectedAt >= activeFrom);
+  return startsBeforeEnd && endsAfterStart;
+}
+
+/**
+ * true si `alert` va después de la posición `after` en el orden del historial (detectedAt
+ * descendente e id descendente): (detectedAt, id) < (after.detectedAt, after.id). Fechas ISO
+ * normalizadas e id en minúsculas, comparados como texto: el mismo orden que PostgreSQL aplica a
+ * timestamptz y uuid (bytes de los dígitos hexadecimales).
+ */
+export function isAfterPosition(
+  alert: { readonly detectedAt: string; readonly id: string },
+  after: { readonly detectedAt: string; readonly id: string },
+): boolean {
+  return (
+    alert.detectedAt < after.detectedAt ||
+    (alert.detectedAt === after.detectedAt && alert.id < after.id)
+  );
 }
 
 export type ExclusiveResult<T> =

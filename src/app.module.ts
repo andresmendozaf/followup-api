@@ -3,6 +3,7 @@ import { ClockModule } from './common/clock';
 import { AppConfig } from './config/app-config';
 import { AppConfigModule } from './config/app-config.module';
 import { ReportsModule } from './reports/reports.module';
+import { HealthModule } from './health/health.module';
 import { ServersModule } from './servers/servers.module';
 
 /** Módulo raíz. Recibe la configuración ya validada (en main.ts o en las pruebas). */
@@ -16,6 +17,7 @@ export class AppModule {
         ClockModule,
         ReportsModule,
         ServersModule,
+        HealthModule,
       ],
     };
   }

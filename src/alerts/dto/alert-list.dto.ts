@@ -96,4 +96,14 @@ export class AlertListDto implements AlertListView {
       'Alertas que cumplen los filtros, de la detección más reciente a la más antigua (y por id, descendente, ante empates).',
   })
   alerts!: AlertViewDto[];
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description:
+      'EA3-A3: siempre presente. Valor para el parámetro before de la página siguiente, o null si no hay más alertas que ' +
+      'cumplan los filtros (también con una lista vacía).',
+    example: null,
+  })
+  nextCursor!: string | null;
 }

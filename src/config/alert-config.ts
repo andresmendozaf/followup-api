@@ -2,12 +2,12 @@ import type { AnomalyRulesConfig } from '../alerts/anomaly-rules';
 import { EnvReader, integerInRange } from './env-reader';
 
 /**
- * Configuración de la detección de anomalías y alertas (B2). Se lee con cualquier
- * almacenamiento. En B2 solo se valida: el motor todavía no está integrado con la recepción
- * de reportes ni existe el barrido periódico (B3).
+ * Configuración de la detección de anomalías y alertas (definida en B2). Se lee con cualquier
+ * almacenamiento. Desde B3 la usan AlertsService, que evalúa cada reporte nuevo que es la muestra
+ * más reciente de su dispositivo, y ConnectivitySweep, el barrido periódico de conectividad.
  */
 export interface AlertConfig extends AnomalyRulesConfig {
-  /** Cada cuánto se revisará la conectividad de los servidores (barrido de B3). */
+  /** Cada cuánto ConnectivitySweep revisa la conectividad y recupera evaluaciones pendientes. */
   readonly sweepIntervalMs: number;
 }
 

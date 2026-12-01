@@ -11,7 +11,15 @@ import {
   toStorageError,
 } from './postgres-errors';
 import {
+  AggregateReportsQuery,
+  assertStorableReport,
+  HistoryBounds,
   ListReportsQuery,
+  normalizeAggregateQuery,
+  normalizeSamplePointsQuery,
+  ReportBucketAggregate,
+  SamplePoint,
+  SamplePointsQuery,
   SaveReportResult,
   ServerRecord,
   StorageUnavailableError,
@@ -149,6 +157,20 @@ interface ReportRow {
   disk_usage_percent: number;
 }
 
+interface AggregateRow {
+  bucket_start: Date;
+  count: number;
+  cpu_sum: number;
+  cpu_min: number;
+  cpu_max: number;
+  memory_sum: number;
+  memory_min: number;
+  memory_max: number;
+  disk_sum: number;
+  disk_min: number;
+  disk_max: number;
+}
+
 interface ServerRow extends ReportRow {
   first_seen_at: Date;
   last_contact_at: Date;
@@ -204,6 +226,8 @@ const rollback = <T>(value: T): Outcome<T> => ({ value, commit: false });
 export class PostgresTelemetryStore
   implements TelemetryStore, OnModuleInit, OnModuleDestroy
 {
+  /** Sobrevive a los reinicios de la API (EA3-A4). */
+  readonly historyScope = 'persistent' as const;
   readonly #logger = new Logger('PostgresTelemetryStore');
   readonly #pool: Pool;
   readonly #maxServers: number;
@@ -452,7 +476,24 @@ export class PostgresTelemetryStore
     }
   }
 
+  /**
+   * Salud (EA3-A5): una consulta trivial con los tiempos de espera del pool (conexión 5 s,
+   * sentencia 5 s). Cualquier fallo es indisponibilidad para quien consulta la salud: 503.
+   */
+  async ping(): Promise<void> {
+    try {
+      await this.#pool.query('SELECT 1');
+    } catch (error) {
+      const mapped = toStorageError(error, 'la verificación de salud');
+      throw mapped instanceof StorageUnavailableError
+        ? mapped
+        : new StorageUnavailableError(mapped.message, { cause: error });
+    }
+  }
+
   async saveReport(report: StoredReport): Promise<SaveReportResult> {
+    // EA3-A5: el mismo RangeError que la memoria, antes de abrir una transacción.
+    assertStorableReport(report);
     // Con el diseño de bloqueos no debería ocurrir, pero un conflicto entre transacciones
     // (40001, 40P01) se repite una vez: la operación es idempotente.
     try {
@@ -497,25 +538,137 @@ export class PostgresTelemetryStore
 
   async listReports(
     daemonId: string,
-    { from, to, limit }: ListReportsQuery = {},
+    { from, to, before, limit }: ListReportsQuery = {},
   ): Promise<StoredReport[]> {
     try {
       // Las más recientes del rango (LIMIT NULL = sin límite), devueltas en orden cronológico.
+      // Recorre hacia atrás el índice de la clave primaria (daemon_id, measured_at).
       const { rows } = await this.#pool.query<ReportRow>(
         `SELECT * FROM (
            SELECT ${REPORT_COLUMNS} FROM reports
            WHERE daemon_id = $1
              AND ($2::timestamptz IS NULL OR measured_at >= $2)
              AND ($3::timestamptz IS NULL OR measured_at <= $3)
+             AND ($5::timestamptz IS NULL OR measured_at < $5)
            ORDER BY measured_at DESC
            LIMIT $4
          ) recent
          ORDER BY measured_at`,
-        [daemonId, from ?? null, to ?? null, limit ?? null],
+        [daemonId, from ?? null, to ?? null, limit ?? null, before ?? null],
       );
       return rows.map(toStoredReport);
     } catch (error) {
       throw toStorageError(error, 'la consulta del historial');
+    }
+  }
+
+  /** Una sola consulta de solo lectura; min y max usan la clave primaria (EA3-A2). */
+  async getHistoryBounds(daemonId: string): Promise<HistoryBounds | null> {
+    try {
+      const { rows } = await this.#pool.query<{
+        first_seen_at: Date;
+        oldest: Date | null;
+        newest: Date | null;
+      }>(
+        `SELECT s.first_seen_at,
+                (SELECT min(measured_at) FROM reports r WHERE r.daemon_id = s.daemon_id) AS oldest,
+                (SELECT max(measured_at) FROM reports r WHERE r.daemon_id = s.daemon_id) AS newest
+         FROM servers s
+         WHERE s.daemon_id = $1`,
+        [daemonId],
+      );
+      if (rows.length === 0) return null;
+      const [row] = rows;
+      return {
+        firstSeenAt: row.first_seen_at.toISOString(),
+        oldestMeasuredAt: row.oldest?.toISOString() ?? null,
+        newestMeasuredAt: row.newest?.toISOString() ?? null,
+      };
+    } catch (error) {
+      throw toStorageError(error, 'la consulta de los límites del historial');
+    }
+  }
+
+  /**
+   * Agregados por intervalo calculados en PostgreSQL (EA3-A2), sin transferir las muestras:
+   * - date_bin alinea cada muestra a múltiplos del intervalo desde 'epoch' (UTC);
+   * - el rango es semiabierto [from, to) y recorre la clave primaria (daemon_id, measured_at);
+   * - sum(… ORDER BY measured_at) suma en orden cronológico, de a una muestra, igual que la
+   *   memoria, para que el promedio (sum / count, calculado en el servicio) coincida exactamente.
+   *   No se usa avg(float8), cuyo algoritmo de acumulación es otro.
+   */
+  async aggregateReports(
+    daemonId: string,
+    query: AggregateReportsQuery,
+  ): Promise<ReportBucketAggregate[]> {
+    const { from, to, bucketMs } = normalizeAggregateQuery(query);
+    try {
+      const { rows } = await this.#pool.query<AggregateRow>(
+        `SELECT date_bin(make_interval(secs => $4::double precision / 1000),
+                         measured_at, 'epoch'::timestamptz) AS bucket_start,
+                count(*)::int AS count,
+                sum(cpu_usage_percent ORDER BY measured_at) AS cpu_sum,
+                min(cpu_usage_percent) AS cpu_min,
+                max(cpu_usage_percent) AS cpu_max,
+                sum(memory_usage_percent ORDER BY measured_at) AS memory_sum,
+                min(memory_usage_percent) AS memory_min,
+                max(memory_usage_percent) AS memory_max,
+                sum(disk_usage_percent ORDER BY measured_at) AS disk_sum,
+                min(disk_usage_percent) AS disk_min,
+                max(disk_usage_percent) AS disk_max
+         FROM reports
+         WHERE daemon_id = $1 AND measured_at >= $2 AND measured_at < $3
+         GROUP BY bucket_start
+         ORDER BY bucket_start`,
+        [daemonId, from, to, bucketMs],
+      );
+      return rows.map((row) => ({
+        start: row.bucket_start.toISOString(),
+        count: row.count,
+        sum: { cpu: row.cpu_sum, memory: row.memory_sum, disk: row.disk_sum },
+        min: { cpu: row.cpu_min, memory: row.memory_min, disk: row.disk_min },
+        max: { cpu: row.cpu_max, memory: row.memory_max, disk: row.disk_max },
+      }));
+    } catch (error) {
+      throw toStorageError(error, 'la consulta de estadísticas del historial');
+    }
+  }
+
+  /**
+   * Puntos de la completitud (EA3-A4): solo measured_at e interval_ms, los `limit` más recientes
+   * de [from, before), devueltos en orden cronológico. Recorre hacia atrás la clave primaria
+   * (daemon_id, measured_at), igual que listReports; no usa índices nuevos.
+   */
+  async listSamplePoints(
+    daemonId: string,
+    query: SamplePointsQuery,
+  ): Promise<SamplePoint[]> {
+    const { from, before, limit } = normalizeSamplePointsQuery(query);
+    try {
+      const { rows } = await this.#pool.query<{
+        measured_at: Date;
+        interval_ms: number;
+      }>(
+        `SELECT * FROM (
+           SELECT measured_at, interval_ms FROM reports
+           WHERE daemon_id = $1
+             AND ($2::timestamptz IS NULL OR measured_at >= $2)
+             AND measured_at < $3
+           ORDER BY measured_at DESC
+           LIMIT $4
+         ) recent
+         ORDER BY measured_at`,
+        [daemonId, from ?? null, before, limit],
+      );
+      return rows.map((row) => ({
+        timestamp: row.measured_at.toISOString(),
+        intervalMs: row.interval_ms,
+      }));
+    } catch (error) {
+      throw toStorageError(
+        error,
+        'la consulta de la completitud del historial',
+      );
     }
   }
 

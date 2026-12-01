@@ -147,9 +147,23 @@ export class PostgresAlertStore implements AlertStore {
    * alerts_one_active según los filtros.
    */
   async listAlerts(query: ListAlertsQuery = {}): Promise<StoredAlert[]> {
-    const { daemonId, status, kind, severity, from, to, limit } =
-      normalizeListAlertsQuery(query);
+    const {
+      daemonId,
+      status,
+      kind,
+      severity,
+      from,
+      to,
+      limit,
+      after,
+      activeFrom,
+      activeTo,
+    } = normalizeListAlertsQuery(query);
     try {
+      // EA3-A3: la posición del cursor es una comparación de filas exclusiva,
+      // (detected_at, id) < ($8, $9), coherente con ORDER BY detected_at DESC, id DESC. La fecha
+      // y el uuid llegan solo como parámetros. EA3-A4: $10 y $11 son el solapamiento
+      // [activeFrom, activeTo) con [detected_at, resolved_at), igual que overlapsActivePeriod.
       const { rows } = await this.#pool.query<AlertRow>(
         `SELECT ${ALERT_COLUMNS} FROM alerts
          WHERE ($1::text IS NULL OR daemon_id = $1)
@@ -158,6 +172,10 @@ export class PostgresAlertStore implements AlertStore {
            AND ($4::text IS NULL OR severity = $4)
            AND ($5::timestamptz IS NULL OR detected_at >= $5)
            AND ($6::timestamptz IS NULL OR detected_at <= $6)
+           AND ($8::timestamptz IS NULL OR (detected_at, id) < ($8::timestamptz, $9::uuid))
+           AND ($10::timestamptz IS NULL OR resolved_at IS NULL OR resolved_at > $10
+                OR (resolved_at = detected_at AND detected_at >= $10))
+           AND ($11::timestamptz IS NULL OR detected_at < $11)
          ORDER BY detected_at DESC, id DESC
          LIMIT $7`,
         [
@@ -168,6 +186,10 @@ export class PostgresAlertStore implements AlertStore {
           from ?? null,
           to ?? null,
           limit ?? null,
+          after?.detectedAt ?? null,
+          after?.id ?? null,
+          activeFrom ?? null,
+          activeTo ?? null,
         ],
       );
       return rows.map(toStoredAlert);

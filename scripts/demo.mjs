@@ -121,7 +121,12 @@ async function main() {
 
   try {
     await waitForApi(child);
-    check(`API escuchando en ${BASE}`, true);
+    // EA3-A5: comprobación real (antes era constante): la salud operativa responde 200.
+    const health = await call('GET', '/api/v1/health');
+    check(
+      `API escuchando en ${BASE} (GET /api/v1/health: 200 { status: "ok" })`,
+      health.status === 200 && health.json?.status === 'ok',
+    );
 
     step('2. Consultar la lista inicial de servidores');
     const empty = await call('GET', '/api/v1/servers');
@@ -258,9 +263,19 @@ async function main() {
     const paths = Object.keys(openapi.json?.paths ?? {})
       .sort()
       .join(', ');
+    // EA3-A5: la lista estaba desactualizada desde B4 (solo 2 rutas); son las 7 rutas actuales.
     check(
-      'OpenAPI en /api/docs-json documenta los 2 endpoints',
-      paths === '/api/v1/reports, /api/v1/servers',
+      'OpenAPI en /api/docs-json documenta las 7 rutas implementadas',
+      paths ===
+        [
+          '/api/v1/alerts',
+          '/api/v1/health',
+          '/api/v1/reports',
+          '/api/v1/servers',
+          '/api/v1/servers/{daemonId}/completeness',
+          '/api/v1/servers/{daemonId}/reports',
+          '/api/v1/servers/{daemonId}/statistics',
+        ].join(', '),
       paths,
     );
     const noKey = await call('POST', '/api/v1/reports', {
@@ -321,7 +336,11 @@ async function main() {
     );
   }
 
-  check('la clave no aparece en ningún log de la API', !apiLog.includes(KEY));
+  // EA3-A5: no puede pasar en vacío; el log debe contener al menos el aviso de arranque.
+  check(
+    'la clave no aparece en ningún log de la API (log no vacío)',
+    apiLog.includes('API escuchando') && !apiLog.includes(KEY),
+  );
   console.log(
     `\nResultado: ${failures === 0 ? 'todas las comprobaciones pasaron' : `${failures} comprobación(es) fallaron`}.`,
   );
