@@ -4,6 +4,8 @@ import {
   compareAlertsByServerAndKind,
   compareAlertsNewestFirst,
   ExclusiveResult,
+  isAfterPosition,
+  overlapsActivePeriod,
   ListAlertsQuery,
   normalizeListAlertsQuery,
   OpenAlertInput,
@@ -116,7 +118,18 @@ export class InMemoryAlertStore implements AlertStore {
     } catch (error) {
       return Promise.reject(error as Error);
     }
-    const { daemonId, status, kind, severity, from, to, limit } = normalized;
+    const {
+      daemonId,
+      status,
+      kind,
+      severity,
+      from,
+      to,
+      limit,
+      after,
+      activeFrom,
+      activeTo,
+    } = normalized;
     const active =
       status === 'resolved'
         ? []
@@ -133,7 +146,11 @@ export class InMemoryAlertStore implements AlertStore {
           (kind === undefined || alert.kind === kind) &&
           (severity === undefined || alert.severity === severity) &&
           (from === undefined || alert.detectedAt >= from) &&
-          (to === undefined || alert.detectedAt <= to),
+          (to === undefined || alert.detectedAt <= to) &&
+          // EA3-A4: solapamiento con [activeFrom, activeTo).
+          overlapsActivePeriod(alert, activeFrom, activeTo) &&
+          // EA3-A3: posición exclusiva del cursor, antes de ordenar y limitar.
+          (after === undefined || isAfterPosition(alert, after)),
       )
       .sort(compareAlertsNewestFirst);
     return Promise.resolve(limit === undefined ? all : all.slice(0, limit));

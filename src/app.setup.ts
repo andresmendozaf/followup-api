@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import type { CorsOptions } from '@nestjs/common/interfaces/external/cors-options.interface';
 import { ApiValidationPipe } from './common/api-validation.pipe';
+import { configureJsonBody } from './common/json-body';
 import { setupOpenApi } from './common/openapi';
 import { StorageUnavailableFilter } from './common/storage-unavailable.filter';
 import type { AppConfig } from './config/app-config';
@@ -73,5 +74,8 @@ export function configureApp(app: INestApplication): void {
   app.useGlobalPipes(createValidationPipe());
   app.useGlobalFilters(new StorageUnavailableFilter());
   app.enableCors(createCorsOptions(config.corsOrigins));
+  // Después de CORS, como antes el analizador predeterminado de Nest: límite explícito de 100 KB
+  // (H-04) y 400 en español ante un JSON malformado (H-03), solo para ese error.
+  configureJsonBody(app);
   setupOpenApi(app);
 }

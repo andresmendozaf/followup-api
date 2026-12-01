@@ -93,7 +93,12 @@ export class ReportsController {
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'Cuerpo que no cumple el contrato: tipos, rangos, campos obligatorios, fechas o propiedades desconocidas.',
+      'Cuerpo que no cumple el contrato: tipos, rangos, campos obligatorios, fechas o propiedades desconocidas. ' +
+      'Un cuerpo que no es JSON válido recibe el único mensaje "El cuerpo de la solicitud no contiene un JSON válido.", ' +
+      'sin detalles del analizador ni el contenido recibido.',
+    example: errorExample(400, 'Bad Request', [
+      'intervalMs debe ser un entero entre 1000 y 86400000',
+    ]),
   })
   @ApiUnauthorizedResponse({
     type: ErrorResponseDto,
@@ -112,7 +117,8 @@ export class ReportsController {
   })
   @ApiPayloadTooLargeResponse({
     type: SimpleErrorResponseDto,
-    description: 'Cuerpo mayor a 100 KB.',
+    description:
+      'Cuerpo mayor a 100 KB (102 400 bytes, límite explícito de la API). Se evalúa antes que la clave y que el contrato.',
   })
   @ApiUnprocessableEntityResponse({
     type: ErrorResponseDto,

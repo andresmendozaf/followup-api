@@ -23,6 +23,7 @@ import {
   evaluateAnomalies,
   requiredSamples,
 } from './anomaly-rules';
+import { encodeAlertCursor, normalizeAlertFilters } from './alert-cursor';
 import { evaluateConnectivity } from './connectivity-rules';
 
 /** Tipo de alerta de cada métrica del motor de anomalías. */
@@ -77,6 +78,8 @@ export interface AlertListView {
   /** Instante del reloj de la API en que se generó la respuesta. */
   readonly generatedAt: string;
   readonly alerts: readonly AlertView[];
+  /** EA3-A3: cursor (before) de la página siguiente, o null si no hay más. */
+  readonly nextCursor: string | null;
 }
 
 // Campos elegidos de forma explícita: el contrato HTTP no depende del almacenamiento.
@@ -149,10 +152,26 @@ export class AlertsService {
    * Consulta del historial para GET /api/v1/alerts (B4). Solo lee: no evalúa, no abre ni
    * resuelve alertas. Los filtros ya fueron validados por AlertQueryDto.
    */
-  async list(query: ListAlertsQuery): Promise<AlertListView> {
+  async list(
+    query: ListAlertsQuery & { readonly limit: number },
+  ): Promise<AlertListView> {
     const generatedAt = this.clock.now().toISOString();
-    const alerts = await this.alerts.listAlerts(query);
-    return { generatedAt, alerts: alerts.map(toAlertView) };
+    // EA3-A3: limit + 1 indica si hay otra página sin contar el total. El cursor se construye con
+    // la última alerta DEVUELTA (no con la adicional, que se omitiría en la página siguiente).
+    const found = await this.alerts.listAlerts({
+      ...query,
+      limit: query.limit + 1,
+    });
+    const page = found.slice(0, query.limit);
+    const last = page.at(-1);
+    const nextCursor =
+      found.length > query.limit && last !== undefined
+        ? encodeAlertCursor(normalizeAlertFilters(query), {
+            detectedAt: last.detectedAt,
+            id: last.id,
+          })
+        : null;
+    return { generatedAt, alerts: page.map(toAlertView), nextCursor };
   }
 
   /**

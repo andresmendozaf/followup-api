@@ -7,8 +7,10 @@ import {
   IsString,
   Matches,
   Max,
+  MaxLength,
   Min,
 } from 'class-validator';
+import { MAX_ALERT_CURSOR_LENGTH } from '../alert-cursor';
 import { ISO_UTC_DOC } from '../../reports/dto/system-metrics.dto';
 import { DAEMON_ID_PATTERN } from '../../reports/dto/server-report.dto';
 import { IsStrictIsoUtcDate } from '../../reports/validation/is-strict-iso-utc-date';
@@ -31,7 +33,8 @@ const oneOf = (values: readonly string[]) =>
 // Los parámetros de consulta llegan como texto y el ValidationPipe no convierte tipos
 // (enableImplicitConversion: false). Solo un texto de dígitos se convierte en número; cualquier
 // otro valor ("1e2", "-1", " 5", "abc", un arreglo) queda como está y falla IsInt.
-function toInteger({ value }: { value: unknown }): unknown {
+// Exportada para reutilizar la misma conversión en los parámetros `limit` del histórico (EA3-A2).
+export function toInteger({ value }: { value: unknown }): unknown {
   return typeof value === 'string' && /^\d{1,6}$/.test(value)
     ? Number(value)
     : value;
@@ -101,6 +104,30 @@ export class AlertQueryDto {
   to?: string;
 
   @ApiPropertyOptional({
+    ...ISO_UTC_DOC,
+    description:
+      'Solapamiento (EA3-A4): inicio **inclusivo** del período [activeFrom, activeTo). Devuelve las alertas que estuvieron ' +
+      'activas en algún momento del período, aunque se hayan detectado antes: resolvedAt > activeFrom o todavía activas. ' +
+      'Una alerta resuelta exactamente en activeFrom queda fuera. Se combina con from/to, que siguen filtrando por detectedAt.',
+    example: '2026-11-29T10:00:00.000Z',
+  })
+  @IsOptional()
+  @IsStrictIsoUtcDate()
+  activeFrom?: string;
+
+  @ApiPropertyOptional({
+    ...ISO_UTC_DOC,
+    description:
+      'Solapamiento (EA3-A4): fin **exclusivo** del período: detectedAt < activeTo. Debe ser posterior a activeFrom. Una alerta ' +
+      'resuelta en el mismo instante en que se detectó (duración cero) se trata como un instante: se incluye si activeFrom ≤ ' +
+      'detectedAt < activeTo.',
+    example: '2026-11-29T11:00:00.000Z',
+  })
+  @IsOptional()
+  @IsStrictIsoUtcDate()
+  activeTo?: string;
+
+  @ApiPropertyOptional({
     type: 'integer',
     minimum: 1,
     maximum: MAX_ALERTS_LIMIT,
@@ -114,4 +141,19 @@ export class AlertQueryDto {
   @Min(1, { message: LIMIT_MESSAGE })
   @Max(MAX_ALERTS_LIMIT, { message: LIMIT_MESSAGE })
   limit?: number;
+
+  @ApiPropertyOptional({
+    type: String,
+    maxLength: MAX_ALERT_CURSOR_LENGTH,
+    description:
+      'Cursor exclusivo de paginación (EA3-A3): el valor de nextCursor de la respuesta anterior. Exige los mismos ' +
+      'status, daemonId, kind, severity, from, to, activeFrom y activeTo que la primera página (limit puede cambiar). Es opaco para el ' +
+      'consumidor, pero no está firmado ni cifrado (base64url) y no es una credencial.',
+  })
+  @IsOptional()
+  @IsString({ message: '$property debe ser un texto' })
+  @MaxLength(MAX_ALERT_CURSOR_LENGTH, {
+    message: `$property no puede superar ${MAX_ALERT_CURSOR_LENGTH} caracteres`,
+  })
+  before?: string;
 }
