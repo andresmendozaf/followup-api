@@ -134,7 +134,8 @@ describe('GET /api/v1/alerts y lectura protegida (e2e)', () => {
 
     it('sin alertas: 200 con alerts vacío y generatedAt del reloj de la API', async () => {
       const { body: list } = await get().expect(200);
-      expect(list).toEqual({ generatedAt: NOW, alerts: [] });
+      // EA3-A3 (DP-3, adaptación autorizada): nextCursor aditivo y siempre presente; null sin más páginas.
+      expect(list).toEqual({ generatedAt: NOW, alerts: [], nextCursor: null });
     });
 
     it('10 dispositivos: activas, resueltas e historial por dispositivo con el contrato exacto', async () => {

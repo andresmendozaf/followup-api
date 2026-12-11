@@ -2,6 +2,7 @@ import { NOW, isoPlus } from '../../test/support/report-fixtures';
 import {
   describeTelemetryStoreContract,
   sample,
+  T0,
   timestampsOf,
 } from '../../test/support/telemetry-store-contract';
 import { InMemoryTelemetryStore } from './in-memory-telemetry-store';
@@ -106,5 +107,70 @@ describe('InMemoryTelemetryStore (propio de la implementación)', () => {
       expect(Object.isFrozen(stored)).toBe(true);
       expect(Object.isFrozen(stored.resources)).toBe(true);
     });
+  });
+});
+
+// Validación complementaria de EA3-A2 (rangeRetention): semántica de getHistoryBounds en memoria.
+describe('InMemoryTelemetryStore: disponibilidad del historial (EA3-A2)', () => {
+  it('propiedad: con el límite alcanzado y reportes desordenados, nada ≥ oldestMeasuredAt se descarta nunca', async () => {
+    const store = new InMemoryTelemetryStore({
+      historyLimit: 7,
+      maxServers: 1,
+    });
+    // Generador reproducible (mulberry32), sin dependencias.
+    let seed = 20261127;
+    const random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const accepted = new Set<number>();
+    let rejected = 0;
+    for (let i = 0; i < 400; i += 1) {
+      // Mayormente en orden, a veces hasta 20 posiciones hacia atrás (desordenado).
+      const seconds =
+        i * 30 - Math.floor(random() * 20) * 30 * (random() < 0.3 ? 1 : 0);
+      // EA3-A5: sentAt = timestamp (measured_at ≤ sent_at, como exige PostgreSQL).
+      const result = await store.saveReport(
+        sample(seconds, { sentAt: isoPlus(T0, seconds) }),
+      );
+      if (result.outcome === 'created') accepted.add(seconds);
+      if (result.outcome === 'outside-retention') rejected += 1;
+
+      const bounds = await store.getHistoryBounds('followup-local-01');
+      const oldest = timestampsOf([
+        sample(0, {
+          resources: { timestamp: bounds?.oldestMeasuredAt as string },
+        }),
+      ])[0];
+      const kept = timestampsOf(await store.listReports('followup-local-01'));
+      // Todo lo aceptado desde la muestra más antigua conservada sigue ahí.
+      expect(kept).toEqual(
+        [...accepted].filter((s) => s >= oldest).sort((a, b) => a - b),
+      );
+    }
+    expect(rejected).toBeGreaterThan(0); // hubo desordenados anteriores a todo lo conservado
+  });
+
+  it('limitación documentada: tras un reinicio (instancia nueva), lo anterior no existe para el almacenamiento', async () => {
+    // Antes del reinicio se recibieron 0…150 s; el proceso se reinicia y todo se pierde.
+    const restarted = new InMemoryTelemetryStore({
+      historyLimit: 100,
+      maxServers: 1,
+    });
+    await restarted.saveReport(sample(300, { receivedAt: isoPlus(NOW, 300) }));
+    // Llega tarde un reporte desordenado de antes del reinicio (dentro de las 24 h).
+    await restarted.saveReport(sample(60, { receivedAt: isoPlus(NOW, 301) }));
+
+    // Pasa a ser la muestra más antigua: el tramo 60–300 s contenía muestras perdidas con el
+    // reinicio que esta instancia nunca recibió. rangeRetention = retained en ese tramo solo
+    // afirma que *esta* instancia no descartó nada.
+    expect(await restarted.getHistoryBounds('followup-local-01')).toMatchObject(
+      {
+        firstSeenAt: isoPlus(NOW, 300),
+        oldestMeasuredAt: isoPlus('2026-10-31T20:00:00.000Z', 60),
+      },
+    );
   });
 });

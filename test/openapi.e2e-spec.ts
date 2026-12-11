@@ -12,7 +12,7 @@ import {
 } from './../src/reports/dto/server-report.dto';
 import { ISO_UTC_PATTERN } from './../src/reports/validation/is-strict-iso-utc-date';
 import { createTestApp } from './support/create-test-app';
-import { reportBody } from './support/report-fixtures';
+import { isoPlus, reportBody } from './support/report-fixtures';
 import {
   AUTH_HEADER,
   TEST_API_KEY,
@@ -130,9 +130,15 @@ describe('Documentación OpenAPI (e2e)', () => {
         (method) => `${method.toUpperCase()} ${path}`,
       ),
     );
+    // EA3-A2: de tres a cinco endpoints de negocio (histórico y estadísticas por dispositivo).
+    // EA3-A4: seis, con la completitud del monitoreo. EA3-A5: siete, con la salud operativa.
     expect(operations.sort()).toEqual([
       'GET /api/v1/alerts',
+      'GET /api/v1/health',
       'GET /api/v1/servers',
+      'GET /api/v1/servers/{daemonId}/completeness',
+      'GET /api/v1/servers/{daemonId}/reports',
+      'GET /api/v1/servers/{daemonId}/statistics',
       'POST /api/v1/reports',
     ]);
   });
@@ -183,6 +189,17 @@ describe('Documentación OpenAPI (e2e)', () => {
         '500',
         '503',
       ]);
+    });
+
+    it('EA3-A1: documenta el 400 por JSON malformado (string[]) y el límite explícito del 413', () => {
+      const bad = operation.responses['400'];
+      expect(bad.description).toContain(
+        'El cuerpo de la solicitud no contiene un JSON válido.',
+      );
+      expect(bad.content['application/json'].schema.$ref).toBe(
+        '#/components/schemas/ErrorResponseDto',
+      );
+      expect(operation.responses['413'].description).toContain('102 400 bytes');
     });
 
     it('el esquema del cuerpo refleja las reglas de los DTO', () => {
@@ -319,11 +336,16 @@ describe('Documentación OpenAPI (e2e)', () => {
       expect(JSON.stringify(doc)).not.toContain('x-followup-read-access');
     });
 
-    it('documenta los 7 filtros como parámetros de consulta opcionales, con las reglas del DTO', () => {
+    // EA3-A3 (DP-3, adaptación autorizada): a los 7 filtros se agrega el cursor `before`.
+    it('documenta los 7 filtros, el solapamiento (activeFrom, activeTo) y el cursor before como parámetros de consulta opcionales, con las reglas del DTO', () => {
       const params = Object.fromEntries(
         (operation.parameters as Schema[]).map((p) => [p.name, p]),
       );
+      // EA3-A4: más activeFrom y activeTo (solapamiento), también opcionales.
       expect(Object.keys(params).sort()).toEqual([
+        'activeFrom',
+        'activeTo',
+        'before',
         'daemonId',
         'from',
         'kind',
@@ -332,6 +354,10 @@ describe('Documentación OpenAPI (e2e)', () => {
         'status',
         'to',
       ]);
+      expect(params.before.schema).toMatchObject({
+        type: 'string',
+        maxLength: 512,
+      });
       for (const param of Object.values(params)) {
         expect(param).toMatchObject({ in: 'query', required: false });
       }
@@ -346,12 +372,56 @@ describe('Documentación OpenAPI (e2e)', () => {
       expect(params.daemonId.schema.pattern).toBe(DAEMON_ID_PATTERN.source);
       expect(params.from.schema.pattern).toBe(ISO_UTC_PATTERN.source);
       expect(params.to.schema.pattern).toBe(ISO_UTC_PATTERN.source);
+      expect(params.activeFrom.schema.pattern).toBe(ISO_UTC_PATTERN.source);
+      expect(params.activeTo.schema.pattern).toBe(ISO_UTC_PATTERN.source);
       expect(params.limit.schema).toMatchObject({
         type: 'integer',
         minimum: 1,
         maximum: 500,
         default: 100,
       });
+    });
+
+    it('EA3-A3: la respuesta declara nextCursor (texto o null) y una respuesta real con cursor coincide con el esquema', async () => {
+      const list = schemaOf('AlertListDto');
+      expect(Object.keys(list.properties).sort()).toEqual([
+        'alerts',
+        'generatedAt',
+        'nextCursor',
+      ]);
+      expect(list.properties.nextCursor).toMatchObject({
+        type: 'string',
+        nullable: true,
+      });
+      // Dos reportes con CPU, RAM y disco altos durante 5 muestras abren 3 alertas: con limit=1
+      // la respuesta trae un cursor real.
+      for (let i = 0; i < 5; i += 1) {
+        const ts = isoPlus('2026-10-31T20:42:00.000Z', i);
+        await request(app.getHttpServer())
+          .post('/api/v1/reports')
+          .set('Authorization', AUTH_HEADER)
+          .send(
+            reportBody({
+              daemonId: 'openapi-cursor',
+              sentAt: ts,
+              resources: {
+                cpuUsagePercent: 99,
+                memoryUsagePercent: 99,
+                diskUsagePercent: 99,
+                timestamp: ts,
+              },
+            }),
+          )
+          .expect((r) => expect([200, 201]).toContain(r.status));
+      }
+      const response = await request(app.getHttpServer())
+        .get('/api/v1/alerts?daemonId=openapi-cursor&limit=1')
+        .expect(200);
+      expect(response.body.nextCursor).toEqual(expect.any(String));
+      expectMatchesSchema(
+        response.body,
+        operation.responses['200'].content['application/json'].schema,
+      );
     });
 
     it('el esquema de cada alerta declara los tipos del contrato', () => {
@@ -409,6 +479,234 @@ describe('Documentación OpenAPI (e2e)', () => {
     });
   });
 
+  describe('EA3-A2: GET /servers/{daemonId}/reports y /statistics', () => {
+    const REPORTS = '/api/v1/servers/{daemonId}/reports';
+    const STATISTICS = '/api/v1/servers/{daemonId}/statistics';
+    const params = (path: string) =>
+      (doc.paths[path].get.parameters as Schema[])
+        .map((p) => `${p.in}:${p.name}${p.required ? '*' : ''}`)
+        .sort();
+
+    it('documentan sus parámetros de ruta y de consulta', () => {
+      expect(params(REPORTS)).toEqual([
+        'path:daemonId*',
+        'query:before',
+        'query:from',
+        'query:limit',
+        'query:to',
+      ]);
+      expect(params(STATISTICS)).toEqual([
+        'path:daemonId*',
+        'query:bucket',
+        'query:from',
+        'query:to',
+      ]);
+      const byName = (path: string, name: string) =>
+        (doc.paths[path].get.parameters as Schema[]).find(
+          (p) => p.name === name,
+        )?.schema as Schema;
+      expect(byName(REPORTS, 'limit')).toMatchObject({
+        minimum: 1,
+        maximum: 2880,
+        default: 100,
+      });
+      expect(byName(STATISTICS, 'bucket').enum).toEqual([
+        '1m',
+        '5m',
+        '15m',
+        '1h',
+        '6h',
+        '1d',
+      ]);
+      expect(byName(REPORTS, 'daemonId').pattern).toBe(
+        DAEMON_ID_PATTERN.source,
+      );
+    });
+
+    it('sin DASHBOARD_API_KEY son públicas y documentan 200, 400, 404, 500 y 503', () => {
+      for (const path of [REPORTS, STATISTICS]) {
+        const operation = doc.paths[path].get;
+        expect(operation.security).toBeUndefined();
+        expect(Object.keys(operation.responses).sort()).toEqual([
+          '200',
+          '400',
+          '404',
+          '500',
+          '503',
+        ]);
+      }
+    });
+
+    it('las respuestas reales coinciden con los esquemas documentados, campo por campo', async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/reports')
+        .set('Authorization', AUTH_HEADER)
+        .send(reportBody({ daemonId: 'openapi-historial' }))
+        .expect((r) => expect([200, 201]).toContain(r.status));
+      const range = 'from=2026-10-31T20:00:00Z&to=2026-10-31T21:00:00Z';
+
+      const history = await request(app.getHttpServer())
+        .get(`/api/v1/servers/openapi-historial/reports?${range}`)
+        .expect(200);
+      expect(history.body.reports).toHaveLength(1);
+      expectMatchesSchema(
+        history.body,
+        doc.paths[REPORTS].get.responses['200'].content['application/json']
+          .schema,
+      );
+
+      const stats = await request(app.getHttpServer())
+        .get(`/api/v1/servers/openapi-historial/statistics?${range}&bucket=15m`)
+        .expect(200);
+      expect(stats.body.buckets).toHaveLength(4);
+      expectMatchesSchema(
+        stats.body,
+        doc.paths[STATISTICS].get.responses['200'].content['application/json']
+          .schema,
+      );
+    });
+  });
+
+  describe('EA3-A4: GET /servers/{daemonId}/completeness', () => {
+    const COMPLETENESS = '/api/v1/servers/{daemonId}/completeness';
+
+    it('documenta solo daemonId (ruta) y from/to (consulta, opcionales, ISO UTC)', () => {
+      const parameters = doc.paths[COMPLETENESS].get.parameters as Schema[];
+      expect(
+        parameters
+          .map((p) => `${p.in}:${p.name}${p.required ? '*' : ''}`)
+          .sort(),
+      ).toEqual(['path:daemonId*', 'query:from', 'query:to']);
+      for (const name of ['from', 'to']) {
+        expect(parameters.find((p) => p.name === name)?.schema.pattern).toBe(
+          ISO_UTC_PATTERN.source,
+        );
+      }
+    });
+
+    it('sin DASHBOARD_API_KEY es pública y documenta 200, 400, 404, 500 y 503', () => {
+      const operation = doc.paths[COMPLETENESS].get;
+      expect(operation.security).toBeUndefined();
+      expect(Object.keys(operation.responses).sort()).toEqual([
+        '200',
+        '400',
+        '404',
+        '500',
+        '503',
+      ]);
+    });
+
+    it('declara los campos del resultado, los estados y las limitaciones', () => {
+      const schema = schemaOf('CompletenessDto');
+      expect(Object.keys(schema.properties).sort()).toEqual(
+        [
+          'daemonId',
+          'from',
+          'to',
+          'evaluated',
+          'evaluation',
+          'availableSamples',
+          'expectedSamples',
+          'coveredSamples',
+          'additionalSamples',
+          'missingSamples',
+          'completenessPct',
+          'declaredIntervalsMs',
+          'estimated',
+          'limitations',
+          'gaps',
+          'gapCount',
+          'gapsTruncated',
+          'availability',
+        ].sort(),
+      );
+      expect(schema.properties.evaluation.enum).toEqual([
+        'full',
+        'partial',
+        'indeterminate',
+      ]);
+      expect(schema.properties.completenessPct).toMatchObject({
+        nullable: true,
+        minimum: 0,
+        maximum: 100,
+      });
+      for (const key of [
+        'expectedSamples',
+        'coveredSamples',
+        'additionalSamples',
+        'missingSamples',
+      ]) {
+        expect(schema.properties[key]).toMatchObject({ nullable: true });
+      }
+      expect(schema.properties.limitations.items.enum).toEqual([
+        'history-starts-within-range',
+        'no-history-for-range',
+        'range-extends-into-future',
+        'interval-changed',
+        'no-expected-samples',
+        'history-since-process-start',
+      ]);
+      expect(
+        Object.keys(schemaOf('CompletenessGapDto').properties).sort(),
+      ).toEqual([
+        'durationMs',
+        'endedByReport',
+        'from',
+        'intervalChanged',
+        'intervalMs',
+        'missingSamples',
+        'to',
+      ]);
+    });
+
+    it('la respuesta real coincide con el esquema documentado, campo por campo', async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/reports')
+        .set('Authorization', AUTH_HEADER)
+        .send(reportBody({ daemonId: 'openapi-completitud' }))
+        .expect((r) => expect([200, 201]).toContain(r.status));
+      const { body } = await request(app.getHttpServer())
+        .get(
+          '/api/v1/servers/openapi-completitud/completeness?from=2026-10-31T20:00:00Z&to=2026-10-31T21:00:00Z',
+        )
+        .expect(200);
+      expect(body.evaluated).not.toBeNull();
+      expect(body.availableSamples).toBe(1);
+      expectMatchesSchema(
+        body,
+        doc.paths[COMPLETENESS].get.responses['200'].content['application/json']
+          .schema,
+      );
+    });
+  });
+
+  describe('EA3-A5: GET /health', () => {
+    const HEALTH = '/api/v1/health';
+
+    it('es pública, sin parámetros, y documenta 200, 500 y 503', () => {
+      const operation = doc.paths[HEALTH].get;
+      expect(operation.security).toBeUndefined();
+      expect(operation.parameters ?? []).toEqual([]);
+      expect(Object.keys(operation.responses).sort()).toEqual([
+        '200',
+        '500',
+        '503',
+      ]);
+    });
+
+    it('la respuesta real coincide con el esquema documentado (solo status)', async () => {
+      const { body } = await request(app.getHttpServer())
+        .get(HEALTH)
+        .expect(200);
+      expect(Object.keys(schemaOf('HealthDto').properties)).toEqual(['status']);
+      expectMatchesSchema(
+        body,
+        doc.paths[HEALTH].get.responses['200'].content['application/json']
+          .schema,
+      );
+    });
+  });
+
   describe('con DASHBOARD_API_KEY configurada (B4)', () => {
     let secured: INestApplication<App>;
     let securedDoc: Record<string, any>;
@@ -433,11 +731,29 @@ describe('Documentación OpenAPI (e2e)', () => {
         type: 'http',
         scheme: 'bearer',
       });
-      for (const path of ['/api/v1/servers', '/api/v1/alerts']) {
+      for (const path of [
+        '/api/v1/servers',
+        '/api/v1/alerts',
+        '/api/v1/servers/{daemonId}/reports',
+        '/api/v1/servers/{daemonId}/statistics',
+      ]) {
         const operation = securedDoc.paths[path].get;
         expect(operation.security).toEqual([{ 'dashboard-api-key': [] }]);
         expect(operation.responses['401']).toBeDefined();
       }
+    });
+
+    it('EA3-A5: GET /health sigue siendo pública con la clave de lectura configurada', () => {
+      const operation = securedDoc.paths['/api/v1/health'].get;
+      expect(operation.security).toBeUndefined();
+      expect(operation.responses['401']).toBeUndefined();
+    });
+
+    it('EA3-A4: exige la clave de lectura en GET /servers/{daemonId}/completeness', () => {
+      const operation =
+        securedDoc.paths['/api/v1/servers/{daemonId}/completeness'].get;
+      expect(operation.security).toEqual([{ 'dashboard-api-key': [] }]);
+      expect(operation.responses['401']).toBeDefined();
     });
 
     it('POST /reports conserva exactamente su seguridad y sus códigos', () => {
