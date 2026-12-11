@@ -441,6 +441,455 @@ export function describeAlertStoreContract(
       });
     });
 
+    // EA3-A3: posición exclusiva del cursor (after). Ids con letras a–f y varios empates de
+    // detectedAt: el orden esperado está escrito a mano (detectedAt desc, id desc como texto).
+    describe('paginación con after (EA3-A3)', () => {
+      const ID: Record<string, string> = {
+        f1: 'f1000000-0000-4000-8000-000000000000',
+        a5: 'a5000000-0000-4000-8000-000000000000',
+        '9c': '9c000000-0000-4000-8000-000000000000',
+        '0e': '0e000000-0000-4000-8000-000000000000',
+        b7f: 'b7000000-0000-4000-8000-00000000000f',
+        b7a: 'b7000000-0000-4000-8000-00000000000a',
+        c3: 'c3000000-0000-4000-8000-000000000000',
+        e2: 'e2000000-0000-4000-8000-000000000000',
+        d4: 'd4000000-0000-4000-8000-000000000000',
+        '1f': '1f000000-0000-4000-8000-000000000000',
+      };
+      const LABEL = Object.fromEntries(
+        Object.entries(ID).map(([label, id]) => [id, label]),
+      );
+      // Orden completo esperado: t=50 (4 empatadas), t=40 (2 empatadas, difieren en la última
+      // letra), t=30, t=20 (2 empatadas) y t=10.
+      const ALL = [
+        'f1',
+        'a5',
+        '9c',
+        '0e',
+        'b7f',
+        'b7a',
+        'c3',
+        'e2',
+        'd4',
+        '1f',
+      ];
+      const ACTIVE = ['a5', '0e', 'b7a', 'c3', '1f'];
+      const labels = (list: { id: string }[]) => list.map((a) => LABEL[a.id]);
+      const at = (label: string) => {
+        const seconds: Record<string, number> = {
+          f1: 50,
+          a5: 50,
+          '9c': 50,
+          '0e': 50,
+          b7f: 40,
+          b7a: 40,
+          c3: 30,
+          e2: 20,
+          d4: 20,
+          '1f': 10,
+        };
+        return { detectedAt: isoPlus(ALERT_T0, seconds[label]), id: ID[label] };
+      };
+
+      beforeEach(async () => {
+        const open = async (
+          label: string,
+          daemonId: string,
+          kind: AlertKind,
+          seconds: number,
+          resolveAt?: number,
+        ) => {
+          await alerts.openAlert(
+            alertInput({ id: ID[label], daemonId, kind, seconds }),
+          );
+          if (resolveAt !== undefined) {
+            await alerts.resolveAlert(
+              daemonId,
+              kind,
+              isoPlus(ALERT_T0, resolveAt),
+            );
+          }
+        };
+        await open('f1', 'srv-a', 'cpu_high', 50, 55);
+        await open('a5', 'srv-a', 'memory_high', 50);
+        await open('9c', 'srv-b', 'cpu_high', 50, 52);
+        await open('0e', 'srv-c', 'disk_high', 50);
+        await open('b7f', 'srv-b', 'memory_high', 40, 45);
+        await open('b7a', 'srv-c', 'memory_high', 40);
+        await open('c3', 'srv-a', 'offline', 30);
+        await open('e2', 'srv-b', 'disk_high', 20, 25);
+        await open('d4', 'srv-c', 'cpu_high', 20, 22);
+        await open('1f', 'srv-b', 'offline', 10);
+      });
+
+      it('sin after: el orden completo, con desempate por id que incluye letras a–f', async () => {
+        expect(labels(await alerts.listAlerts())).toEqual(ALL);
+      });
+
+      it.each([1, 2, 3, 4, 7, 10, 20])(
+        'recorrido completo con limit %i: misma secuencia, sin duplicados ni omisiones',
+        async (limit) => {
+          const seen: string[] = [];
+          const sizes: number[] = [];
+          let after: { detectedAt: string; id: string } | undefined;
+          for (let page = 0; page < 20; page += 1) {
+            const list = await alerts.listAlerts({ limit, after });
+            if (list.length === 0) break;
+            sizes.push(list.length);
+            seen.push(...labels(list));
+            const last = list[list.length - 1];
+            after = { detectedAt: last.detectedAt, id: last.id };
+          }
+          expect(seen).toEqual(ALL);
+          expect(sizes.every((n) => n <= limit)).toBe(true);
+          expect(sizes.slice(0, -1).every((n) => n === limit)).toBe(true);
+        },
+      );
+
+      it('after es exclusivo: no repite la alerta de la posición, también dentro de un empate', async () => {
+        expect(labels(await alerts.listAlerts({ after: at('a5') }))).toEqual(
+          ALL.slice(2),
+        );
+        expect(labels(await alerts.listAlerts({ after: at('b7f') }))).toEqual([
+          'b7a',
+          'c3',
+          'e2',
+          'd4',
+          '1f',
+        ]);
+        expect(await alerts.listAlerts({ after: at('1f') })).toEqual([]);
+      });
+
+      it('la alerta de la posición no necesita existir: sigue desde el lugar que le correspondería', async () => {
+        // Entre a5 y 9c en el mismo instante (t=50): a0… < a5… y > 9c….
+        const missing = {
+          detectedAt: isoPlus(ALERT_T0, 50),
+          id: 'a0000000-0000-4000-8000-000000000000',
+        };
+        expect(labels(await alerts.listAlerts({ after: missing }))).toEqual(
+          ALL.slice(2),
+        );
+        // Posición posterior a todo (antes de t=10) y anterior a todo (después de t=50).
+        expect(
+          await alerts.listAlerts({
+            after: { detectedAt: isoPlus(ALERT_T0, 5), id: ID.f1 },
+          }),
+        ).toEqual([]);
+        expect(
+          labels(
+            await alerts.listAlerts({
+              after: { detectedAt: isoPlus(ALERT_T0, 60), id: ID['0e'] },
+            }),
+          ),
+        ).toEqual(ALL);
+      });
+
+      it('after se combina con status, daemonId y from/to inclusivos', async () => {
+        expect(
+          labels(
+            await alerts.listAlerts({ status: 'active', after: at('a5') }),
+          ),
+        ).toEqual(ACTIVE.slice(1));
+        expect(
+          labels(
+            await alerts.listAlerts({
+              daemonId: 'srv-b',
+              after: at('9c'),
+            }),
+          ),
+        ).toEqual(['b7f', 'e2', '1f']);
+        expect(
+          labels(
+            await alerts.listAlerts({
+              from: isoPlus(ALERT_T0, 20),
+              to: isoPlus(ALERT_T0, 40),
+            }),
+          ),
+        ).toEqual(['b7f', 'b7a', 'c3', 'e2', 'd4']);
+        expect(
+          labels(
+            await alerts.listAlerts({
+              from: isoPlus(ALERT_T0, 20),
+              to: isoPlus(ALERT_T0, 40),
+              after: at('b7a'),
+              limit: 2,
+            }),
+          ),
+        ).toEqual(['c3', 'e2']);
+      });
+
+      it('una alerta resuelta entre páginas: deja de aparecer con status=active, sin duplicar la ya devuelta', async () => {
+        const page1 = await alerts.listAlerts({ status: 'active', limit: 2 });
+        expect(labels(page1)).toEqual(['a5', '0e']);
+        // a5 (ya devuelta) y c3 (pendiente) se resuelven entre páginas.
+        await alerts.resolveAlert(
+          'srv-a',
+          'memory_high',
+          isoPlus(ALERT_T0, 70),
+        );
+        await alerts.resolveAlert('srv-a', 'offline', isoPlus(ALERT_T0, 70));
+        const last = page1[1];
+        const page2 = await alerts.listAlerts({
+          status: 'active',
+          after: { detectedAt: last.detectedAt, id: last.id },
+        });
+        expect(labels(page2)).toEqual(['b7a', '1f']);
+      });
+
+      it('precisión de milisegundos: instantes a 1 ms de distancia no se mezclan ni se pierden', async () => {
+        const near = [
+          ['e1000000-0000-4000-8000-000000000001', 60.001],
+          ['e1000000-0000-4000-8000-000000000002', 60.002],
+          ['e1000000-0000-4000-8000-000000000003', 60.002],
+        ] as const;
+        for (const [id, seconds] of near) {
+          await alerts.openAlert(
+            alertInput({ id, daemonId: 'srv-a', kind: 'disk_high', seconds }),
+          );
+          await alerts.resolveAlert(
+            'srv-a',
+            'disk_high',
+            isoPlus(ALERT_T0, seconds),
+          );
+        }
+        const head = await alerts.listAlerts({ limit: 3 });
+        expect(head.map((a) => [a.detectedAt, a.id])).toEqual([
+          [isoPlus(ALERT_T0, 60.002), near[2][0]],
+          [isoPlus(ALERT_T0, 60.002), near[1][0]],
+          [isoPlus(ALERT_T0, 60.001), near[0][0]],
+        ]);
+        // La posición viaja como ISO con 3 decimales y vuelve a compararse en el almacenamiento.
+        const after = { detectedAt: head[1].detectedAt, id: head[1].id };
+        expect(
+          (await alerts.listAlerts({ after, limit: 2 })).map((a) => a.id),
+        ).toEqual([near[0][0], ID.f1]);
+      });
+
+      it('rechaza una posición inválida (id que no es UUID en minúsculas o fecha inválida)', async () => {
+        await expect(
+          alerts.listAlerts({
+            after: { detectedAt: ALERT_T0, id: ID.f1.toUpperCase() },
+          }),
+        ).rejects.toThrow(RangeError);
+        await expect(
+          alerts.listAlerts({
+            after: { detectedAt: 'no-es-fecha', id: ID.f1 },
+          }),
+        ).rejects.toThrow(RangeError);
+      });
+    });
+
+    describe('solapamiento con activeFrom y activeTo (EA3-A4)', () => {
+      // Período consultado: [100, 200) segundos desde ALERT_T0. Una alerta por servidor y tipo
+      // (12 combinaciones), con los escenarios de la sección 13.2 de la orden de trabajo.
+      const CASES: Record<
+        string,
+        {
+          daemonId: string;
+          kind: AlertKind;
+          detected: number;
+          resolved: number | null;
+        }
+      > = {
+        antesYDentro: {
+          daemonId: 'srv-a',
+          kind: 'cpu_high',
+          detected: 50,
+          resolved: 150,
+        },
+        dentro: {
+          daemonId: 'srv-a',
+          kind: 'memory_high',
+          detected: 120,
+          resolved: null,
+        },
+        todoActiva: {
+          daemonId: 'srv-a',
+          kind: 'disk_high',
+          detected: 50,
+          resolved: null,
+        },
+        resueltaAntes: {
+          daemonId: 'srv-a',
+          kind: 'offline',
+          detected: 10,
+          resolved: 90,
+        },
+        despues: {
+          daemonId: 'srv-b',
+          kind: 'cpu_high',
+          detected: 250,
+          resolved: 260,
+        },
+        resueltaEnInicio: {
+          daemonId: 'srv-b',
+          kind: 'memory_high',
+          detected: 20,
+          resolved: 100,
+        },
+        detectadaEnFinal: {
+          daemonId: 'srv-b',
+          kind: 'disk_high',
+          detected: 200,
+          resolved: null,
+        },
+        ceroDentro: {
+          daemonId: 'srv-b',
+          kind: 'offline',
+          detected: 150,
+          resolved: 150,
+        },
+        ceroEnInicio: {
+          daemonId: 'srv-c',
+          kind: 'cpu_high',
+          detected: 100,
+          resolved: 100,
+        },
+        ceroEnFinal: {
+          daemonId: 'srv-c',
+          kind: 'memory_high',
+          detected: 200,
+          resolved: 200,
+        },
+        todoResuelta: {
+          daemonId: 'srv-c',
+          kind: 'disk_high',
+          detected: 50,
+          resolved: 300,
+        },
+        detectadaEnInicio: {
+          daemonId: 'srv-c',
+          kind: 'offline',
+          detected: 100,
+          resolved: 120,
+        },
+      };
+      const names = new Map<string, string>();
+      const at = (seconds: number) => isoPlus(ALERT_T0, seconds);
+      const labels = (list: { id: string }[]) =>
+        list.map((a) => names.get(a.id) as string).sort();
+
+      beforeEach(async () => {
+        names.clear();
+        for (const [label, c] of Object.entries(CASES)) {
+          const input = alertInput({
+            daemonId: c.daemonId,
+            kind: c.kind,
+            seconds: c.detected,
+          });
+          names.set(input.id, label);
+          await alerts.openAlert(input);
+          if (c.resolved !== null) {
+            await alerts.resolveAlert(c.daemonId, c.kind, at(c.resolved));
+          }
+        }
+      });
+
+      it('[activeFrom, activeTo): incluye las activas en algún momento del período, con los bordes semiabiertos', async () => {
+        const found = await alerts.listAlerts({
+          activeFrom: at(100),
+          activeTo: at(200),
+        });
+        expect(labels(found)).toEqual(
+          [
+            'antesYDentro',
+            'dentro',
+            'todoActiva',
+            'ceroDentro',
+            'ceroEnInicio',
+            'todoResuelta',
+            'detectadaEnInicio',
+          ].sort(),
+        );
+        // Mismo orden que sin solapamiento: detectedAt e id, descendentes.
+        const all = await alerts.listAlerts();
+        expect(found.map((a) => a.id)).toEqual(
+          all.filter((a) => found.some((f) => f.id === a.id)).map((a) => a.id),
+        );
+      });
+
+      it('solo activeFrom: las que siguen activas o se resolvieron después (sin límite superior)', async () => {
+        expect(
+          labels(await alerts.listAlerts({ activeFrom: at(100) })),
+        ).toEqual(
+          [
+            'antesYDentro',
+            'dentro',
+            'todoActiva',
+            'despues',
+            'detectadaEnFinal',
+            'ceroDentro',
+            'ceroEnInicio',
+            'ceroEnFinal',
+            'todoResuelta',
+            'detectadaEnInicio',
+          ].sort(),
+        );
+      });
+
+      it('solo activeTo: las detectadas antes del fin exclusivo', async () => {
+        expect(labels(await alerts.listAlerts({ activeTo: at(200) }))).toEqual(
+          [
+            'antesYDentro',
+            'dentro',
+            'todoActiva',
+            'resueltaAntes',
+            'resueltaEnInicio',
+            'ceroDentro',
+            'ceroEnInicio',
+            'todoResuelta',
+            'detectadaEnInicio',
+          ].sort(),
+        );
+      });
+
+      it('se combina con status, daemonId y from/to (que siguen filtrando por detectedAt)', async () => {
+        const period = { activeFrom: at(100), activeTo: at(200) };
+        expect(
+          labels(await alerts.listAlerts({ ...period, status: 'active' })),
+        ).toEqual(['dentro', 'todoActiva']);
+        expect(
+          labels(await alerts.listAlerts({ ...period, daemonId: 'srv-a' })),
+        ).toEqual(['antesYDentro', 'dentro', 'todoActiva']);
+        expect(
+          labels(
+            await alerts.listAlerts({ ...period, from: at(100), to: at(200) }),
+          ),
+        ).toEqual(
+          ['ceroDentro', 'ceroEnInicio', 'dentro', 'detectadaEnInicio'].sort(),
+        );
+        expect(
+          labels(await alerts.listAlerts({ ...period, kind: 'offline' })),
+        ).toEqual(['ceroDentro', 'detectadaEnInicio']);
+      });
+
+      it('pagina con after sin duplicados ni omisiones', async () => {
+        const period = { activeFrom: at(100), activeTo: at(200) };
+        const full = await alerts.listAlerts(period);
+        const pages: string[] = [];
+        let after: { detectedAt: string; id: string } | undefined;
+        for (;;) {
+          const page = await alerts.listAlerts({ ...period, limit: 2, after });
+          pages.push(...page.map((a) => a.id));
+          if (page.length < 2) break;
+          const last = page[page.length - 1];
+          after = { detectedAt: last.detectedAt, id: last.id };
+        }
+        expect(pages).toEqual(full.map((a) => a.id));
+      });
+
+      it('normaliza las fechas (sin milisegundos) y rechaza una fecha inválida', async () => {
+        const found = await alerts.listAlerts({
+          activeFrom: '2026-10-31T20:01:40Z',
+          activeTo: '2026-10-31T20:03:20Z',
+        });
+        expect(found).toHaveLength(7);
+        await expect(alerts.listAlerts({ activeFrom: 'mal' })).rejects.toThrow(
+          RangeError,
+        );
+      });
+    });
+
     describe('concurrencia', () => {
       it('20 aperturas simultáneas de la misma alerta: una abierta y 19 ya activas', async () => {
         const results = await Promise.all(

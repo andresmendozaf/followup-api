@@ -194,5 +194,23 @@ describe('API con STORAGE=postgres (e2e sobre PostgreSQL)', () => {
         ['despues-de-la-caida', 'en-el-limite', 'followup-local-01'],
       );
     });
+
+    it('GET /api/v1/health (EA3-A5): 200 con PostgreSQL, 503 sin detalles si cae y 200 al volver', async () => {
+      const health = () => request(app.getHttpServer()).get('/api/v1/health');
+      expect((await health().expect(200)).body).toEqual({ status: 'ok' });
+
+      await proxy.stop();
+      const down = await health().expect(503);
+      expect(down.body).toEqual({
+        statusCode: 503,
+        error: 'Service Unavailable',
+        message: [STORAGE_UNAVAILABLE_MESSAGE],
+      });
+      expect(down.text).not.toMatch(/ECONN|PostgreSQL|pg_|SELECT/);
+      expect(down.text).not.toContain(testConnection().password.reveal());
+
+      await proxy.start();
+      expect((await health().expect(200)).body).toEqual({ status: 'ok' });
+    });
   });
 });
