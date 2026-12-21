@@ -13,7 +13,7 @@ Agregar dos endpoints de solo lectura sobre los datos que la API ya recibe: el h
 | Línea base aprobada (A1) | `dev`, HEAD `da3180a`, 13 modificados y 19 sin versionar; 605 unitarias, 136 e2e y 125 PostgreSQL (866) |
 | **Línea base encontrada al iniciar A2** | `dev`, **HEAD `b0533f2`** ("fix: separar prueba OpenAPI de EA3 del alcance EA2"), **6 modificados y 6 sin versionar**. El contenido del árbol era B5 + A1: solo difería del respaldo de B5 en los 6 archivos que modificó A1, y los nuevos eran los de A1. Commit hecho fuera de esta sesión. IA_CEO lo aceptó como nueva referencia administrativa |
 | **Hallazgo `dist/`** | Al iniciar, `dist/` no correspondía a `src/` (44/47): se había recompilado el 2026-11-27 a las 12:46 sin los cambios de A1. No se usó como evidencia. Se recompiló dentro de A2 y quedó vigente (sección 7) |
-| Respaldo acumulativo B5 + A1 | `C:\Users\amendctr\Respaldos\followup\followup-api_B5-A1_pre-EA3-A2_20261127_130852\` y su `_manifiesto.json` (al lado). 123 archivos (1 059 392 bytes), SHA-256 123/123 verificado dos veces, sin `.env` ni secretos, con los archivos requeridos de B5 y A1. Se creó antes de cualquier cambio. El respaldo de B5 (118/118) sigue íntegro. Aprobado por IA_CEO |
+| Respaldo acumulativo B5 + A1 | `%USERPROFILE%\Respaldos\followup\followup-api_B5-A1_pre-EA3-A2_20261127_130852\` y su `_manifiesto.json` (al lado). 123 archivos (1 059 392 bytes), SHA-256 123/123 verificado dos veces, sin `.env` ni secretos, con los archivos requeridos de B5 y A1. Se creó antes de cualquier cambio. El respaldo de B5 (118/118) sigue íntegro. Aprobado por IA_CEO |
 
 ## 3. Contratos definitivos
 
@@ -230,7 +230,7 @@ No se autorizó EA3-A3.
 ### 11.1 Línea base y respaldo previo
 
 - La línea base coincidió con la de la entrega: HEAD `b0533f2`, 12 modificados y 9 sin versionar, migraciones con los mismos SHA-256, respaldos B5 (118/118) y B5 + A1 (123/123) íntegros, y `dist/` vigente (52/52).
-- Antes de modificar nada, se creó `C:\Users\amendctr\Respaldos\followup\followup-api_B5-A1-A2_pre-validacion_20261127_150452\`, con 131 archivos y SHA-256 131/131, sin `.env` ni secretos.
+- Antes de modificar nada, se creó `%USERPROFILE%\Respaldos\followup\followup-api_B5-A1-A2_pre-validacion_20261127_150452\`, con 131 archivos y SHA-256 131/131, sin `.env` ni secretos.
 - Su manifiesto marcó "FALLA" porque el verificador no reconocía `src/servers/history/` como directorio. Una verificación independiente que trata los directorios como prefijo da OK; está en `…_verificacion-complementaria.json`, junto al manifiesto.
 
 ### 11.2 Revisión de `rangeRetention` (observación de IA_CEO)

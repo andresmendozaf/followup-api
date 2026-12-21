@@ -1,6 +1,6 @@
 # FollowUP `followup-api` — Cierre de la Etapa A2 (persistencia en PostgreSQL)
 
-Fecha: 2026-11-02 · Node.js 26.13.0 · PostgreSQL 18.6 · Windows 11 x64 · Ubicación: `C:\Users\AmendCTR\Proyectos\IPSS\followup-api`
+Fecha: 2026-11-02 · Node.js 26.13.0 · PostgreSQL 18.6 · Windows 11 x64 · Ubicación: `%USERPROFILE%\Proyectos\IPSS\followup-api`
 
 Este documento registra la implementación, la validación, la auditoría y los riesgos residuales de la Etapa A2. Todas las cifras provienen de ejecuciones reales en la fecha indicada.
 
@@ -144,7 +144,7 @@ npm run db:migrate ─▶ Postgrator, una transacción con bloqueo consultivo (f
 | **Configuración** | Variables validadas al iniciar con todos los problemas a la vez; `PG*` solo con `postgres`; TLS remoto obligatorio con `verify-full`; `.env` en `.gitignore` |
 | **Permisos** | Privilegios mínimos verificados con la sesión de cada rol; pruebas y demos solo en `followup_test`; `followup_tester` sin acceso a `followup` |
 | **Errores** | Clasificación con 35 pruebas unitarias; 503 y 500 sin detalles internos; reintentos al iniciar; recuperación probada |
-| **Independencia de OneDrive** | Ningún archivo del repositorio contiene rutas de OneDrive ni rutas absolutas del proyecto (solo la de `psql.exe` en la documentación). `node_modules` y `dist` se resuelven en la ruta nueva, no hay enlaces simbólicos, y todas las validaciones de este documento se ejecutaron desde `C:\Users\AmendCTR\Proyectos\IPSS\followup-api` |
+| **Independencia de OneDrive** | Ningún archivo del repositorio contiene rutas de OneDrive ni rutas absolutas del proyecto (solo la de `psql.exe` en la documentación). `node_modules` y `dist` se resuelven en la ruta nueva, no hay enlaces simbólicos, y todas las validaciones de este documento se ejecutaron desde `%USERPROFILE%\Proyectos\IPSS\followup-api` |
 
 ### 8.3 Riesgos residuales
 

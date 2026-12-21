@@ -1,10 +1,11 @@
 -- FollowUP · Preparación única de PostgreSQL (A2.3): roles y bases de datos.
 --
 -- La ejecuta la persona responsable, con un superusuario, desde psql:
---   & "C:\Program Files\PostgreSQL\18\bin\psql.exe" -h localhost -U postgres -d postgres -f db\setup\001-roles-y-bases.sql
+--   & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -h localhost -U postgres -d postgres -f db\setup\001-roles-y-bases.sql
+-- o, con las credenciales locales de demostración del .env:  .\scripts\preparar-postgres.ps1
 --
 -- - No contiene contraseñas: \password las pide por teclado y psql envía al servidor solo su
---   hash SCRAM-SHA-256, nunca el texto. No quedan en este archivo, en el historial ni en los logs.
+--   hash SCRAM-SHA-256, nunca el texto. Opcionalmente se leen de variables de entorno (sección 0).
 -- - Se ejecuta una sola vez. Ante cualquier error se detiene (ON_ERROR_STOP); las comprobaciones
 --   previas se hacen antes de crear nada, y las finales verifican cada permiso.
 -- - No es una migración de Postgrator: crea lo que las migraciones necesitan para existir.
@@ -17,6 +18,35 @@
 \set ON_ERROR_STOP on
 
 -- 0. Comprobaciones previas: no se crea nada si fallan.
+
+-- Contraseñas. Si existen las tres variables de entorno FOLLOWUP_CLAVE_MIGRATOR, FOLLOWUP_CLAVE_APP
+-- y FOLLOWUP_CLAVE_TESTER (las define scripts/preparar-postgres.ps1 con las credenciales locales de
+-- demostración del .env, sin pasarlas por la línea de comandos), se asignan con ALTER ROLE: el
+-- servidor las guarda como hash SCRAM-SHA-256, pero el texto viaja en la sentencia. Si no existe
+-- ninguna, \password las pide por teclado y solo envía el hash. Si faltan algunas, se detiene.
+\getenv clave_migrator FOLLOWUP_CLAVE_MIGRATOR
+\getenv clave_app FOLLOWUP_CLAVE_APP
+\getenv clave_tester FOLLOWUP_CLAVE_TESTER
+\if :{?clave_migrator}
+  \if :{?clave_app}
+    \if :{?clave_tester}
+      \set claves_entorno 1
+    \else
+      \echo 'Falta FOLLOWUP_CLAVE_TESTER: defina las tres variables o ninguna'
+      SELECT 1/0 AS faltan_variables;
+    \endif
+  \else
+    \echo 'Falta FOLLOWUP_CLAVE_APP: defina las tres variables o ninguna'
+    SELECT 1/0 AS faltan_variables;
+  \endif
+\elif :{?clave_app}
+  \echo 'Falta FOLLOWUP_CLAVE_MIGRATOR: defina las tres variables o ninguna'
+  SELECT 1/0 AS faltan_variables;
+\elif :{?clave_tester}
+  \echo 'Falta FOLLOWUP_CLAVE_MIGRATOR: defina las tres variables o ninguna'
+  SELECT 1/0 AS faltan_variables;
+\endif
+
 DO $$
 BEGIN
   IF current_setting('server_version_num')::int < 150000 THEN
@@ -46,9 +76,18 @@ CREATE ROLE followup_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
   CONNECTION LIMIT 20;
 CREATE ROLE followup_tester LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION;
 
-\password followup_migrator
-\password followup_app
-\password followup_tester
+-- Contraseñas: modo elegido en la sección 0 (con variables de entorno o por teclado).
+\if :{?claves_entorno}
+  \set QUIET on
+  ALTER ROLE followup_migrator PASSWORD :'clave_migrator';
+  ALTER ROLE followup_app PASSWORD :'clave_app';
+  ALTER ROLE followup_tester PASSWORD :'clave_tester';
+  \set QUIET off
+\else
+  \password followup_migrator
+  \password followup_app
+  \password followup_tester
+\endif
 
 -- 2. Bases (I4): UTF8 con locale C, igual en Windows y Linux. daemon_id se ordena con
 --    COLLATE "C" en el esquema, así que el locale no cambia ningún resultado de la API.

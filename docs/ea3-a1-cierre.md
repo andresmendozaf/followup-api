@@ -10,7 +10,7 @@ Consolidar la línea base, corregir los defectos menores de la auditoría EA3-A0
 
 | Elemento | Valor al iniciar (2026-11-26 13:48 −03:00) |
 |---|---|
-| Repositorio | `C:\Users\amendctr\Proyectos\IPSS\followup-api` |
+| Repositorio | `%USERPROFILE%\Proyectos\IPSS\followup-api` |
 | Rama · HEAD | `dev` (sigue a `origin/dev`) · `da3180a` |
 | Archivos versionados modificados / sin versionar | 10 / 14 (los mismos de EA3-A0) |
 | Pruebas | 595 unitarias y 117 e2e aprobadas (EA3-A0); 125 de PostgreSQL según B5, sin reejecutar |
@@ -19,8 +19,8 @@ El cierre de B5 (documentación y pruebas de alertas) solo existía en local (ha
 
 | Dato | Valor |
 |---|---|
-| Ruta | `C:\Users\amendctr\Respaldos\followup\followup-api_B5_pre-EA3-A1_20261126_134906\` (fuera de los tres repositorios) |
-| Manifiesto | `C:\Users\amendctr\Respaldos\followup\followup-api_B5_pre-EA3-A1_20261126_134906_manifiesto.json` (con una copia dentro del respaldo) |
+| Ruta | `%USERPROFILE%\Respaldos\followup\followup-api_B5_pre-EA3-A1_20261126_134906\` (fuera de los tres repositorios) |
+| Manifiesto | `%USERPROFILE%\Respaldos\followup\followup-api_B5_pre-EA3-A1_20261126_134906_manifiesto.json` (con una copia dentro del respaldo) |
 | Contenido | `arbol/` con 118 archivos (1 000 898 bytes; 1,4 MB en disco), `git-diff-versionados.patch` (salida de `git diff`), `git-status.txt` y el manifiesto |
 | Excluido | `.env` (no se leyó), `.git/`, `node_modules/`, `dist/` y `tsconfig.build.tsbuildinfo` (regenerables) |
 | Verificación | SHA-256 de origen y destino iguales en 118/118 archivos, comprobado dos veces; 10/10 modificados y 14/14 sin versionar presentes; `docs/b-cierre.md` presente; 20 archivos de pruebas unitarias, 9 e2e y 7 de PostgreSQL más las suites de contrato; ningún `.env` ni asignación de una clave o contraseña; `git status` del repositorio idéntico antes y después |

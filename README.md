@@ -11,7 +11,7 @@ EA3 (aprobada tras la auditoría EA3-A0) amplía la API en cinco etapas: EA3-A1 
 - **EA3-A2** (cerrada, [docs/ea3-a2-cierre.md](docs/ea3-a2-cierre.md)): `GET /api/v1/servers/{daemonId}/reports` (histórico paginado) y `GET /api/v1/servers/{daemonId}/statistics` (estadísticas por intervalos), con ambos almacenamientos y sin cambios de esquema.
 - **EA3-A3** (cerrada, [docs/ea3-a3-cierre.md](docs/ea3-a3-cierre.md)): paginación por cursor de `GET /api/v1/alerts` (`before` y `nextCursor`), sin cambiar sus filtros, su orden ni su semántica temporal.
 - **EA3-A4** (cerrada, [docs/ea3-a4-cierre.md](docs/ea3-a4-cierre.md)): `GET /api/v1/servers/{daemonId}/completeness` (muestras esperadas, disponibles y faltantes, porcentaje y períodos sin reportes, con las limitaciones de la retención) y el solapamiento temporal en `GET /api/v1/alerts` (`activeFrom`, `activeTo`), sin cambios de esquema.
-- **EA3-A5** (en revisión, [docs/ea3-a5-cierre.md](docs/ea3-a5-cierre.md)): diagnóstico de rendimiento con 892 800 reportes, `GET /api/v1/health`, consistencia entre almacenamientos, corrección de las demostraciones y cierre global de EA3 ([docs/ea3-cierre.md](docs/ea3-cierre.md)).
+- **EA3-A5** (cerrada, [docs/ea3-a5-cierre.md](docs/ea3-a5-cierre.md)): diagnóstico de rendimiento con 892 800 reportes, `GET /api/v1/health`, consistencia entre almacenamientos, corrección de las demostraciones y cierre global de EA3 ([docs/ea3-cierre.md](docs/ea3-cierre.md)).
 - Las tendencias y los indicadores de salud de los dispositivos **no están implementados** (la salud operativa de la API sí).
 
 | Implementado | Fuera de alcance (no implementado) |
@@ -58,7 +58,7 @@ Los tres componentes son independientes y se comunican solo mediante contratos d
 ## Requisitos
 
 - Node.js 26 o superior (probado con 26.13.0) y npm 11 o superior.
-- Para `STORAGE=postgres`: PostgreSQL 14 o superior (probado con 18.6 y 19.0 en Windows). No se necesita Docker.
+- Para `STORAGE=postgres`: PostgreSQL 15 o superior, exigido por `db/setup/001-roles-y-bases.sql` (probado con 18.6 y 19.0 en Windows). No se necesita Docker.
 - No hay que instalar nada de forma global.
 - El proyecto no depende de su ubicación. No lo ejecute desde una carpeta sincronizada (OneDrive u otras): la sincronización puede bloquear o duplicar archivos de `node_modules` y `dist`.
 
@@ -69,7 +69,7 @@ La API usa **PostgreSQL por defecto** (`STORAGE=postgres`). Si falta la configur
 **Sin base de datos** (desarrollo o prueba rápida; los datos se pierden al reiniciar), indique `STORAGE=memory`:
 
 ```bash
-npm install
+npm ci
 npm run build
 npm run demo        # comprueba la instalación de punta a punta (ya usa STORAGE=memory)
 ```
@@ -83,12 +83,12 @@ $env:STORAGE = "memory"; $env:DAEMON_API_KEY = "<clave generada>"; npm run start
 **Con PostgreSQL** (configuración predeterminada, para conservar los datos):
 
 1. Instale PostgreSQL y compruebe que responde, por ejemplo con `pg_isready -h localhost -p 5432`.
-2. Ejecute **una vez**, como superusuario, la preparación de roles y bases (ver [Preparar PostgreSQL y aplicar las migraciones](#preparar-postgresql-y-aplicar-las-migraciones)). Pedirá las contraseñas de los tres roles.
-3. Copie `.env.example` a `.env` (no se versiona) y complete `DAEMON_API_KEY`, `STORAGE=postgres`, las variables `PG*` (con `followup_app`), `MIGRATION_PG*` (con `followup_migrator`) y, para las pruebas, `TEST_PG*` (con `followup_tester`).
+2. Copie `.env.example` a `.env` (no se versiona). La plantilla ya trae `STORAGE=postgres`, las variables `PG*` (con `followup_app`), `MIGRATION_PG*` (con `followup_migrator`), `TEST_PG*` (con `followup_tester`) y una `DAEMON_API_KEY`, todas con **credenciales locales de demostración**. Fuera de una instalación de evaluación, reemplácelas por valores propios.
+3. Ejecute **una vez**, como superusuario, la preparación de roles y bases (ver [Preparar PostgreSQL y aplicar las migraciones](#preparar-postgresql-y-aplicar-las-migraciones)).
 4. Compile, verifique la conexión y aplique las migraciones:
 
    ```bash
-   npm install
+   npm ci
    npm run build
    npm run db:check               # solo lectura: versión, UTF8, intercalación "C"
    npm run db:migrate             # base real
@@ -200,13 +200,22 @@ Informa además cuántas filas tiene cada tabla (solo conteos). Termina con cód
 
 ### Preparar PostgreSQL y aplicar las migraciones
 
-1. **Preparación única** (la ejecuta un superusuario). [db/setup/001-roles-y-bases.sql](db/setup/001-roles-y-bases.sql) crea tres roles sin privilegios de administración y dos bases `UTF8`. Pide las tres contraseñas por teclado (`\password`) y solo envía su hash SCRAM, así que no quedan en ningún archivo:
+1. **Preparación única** (la ejecuta un superusuario). [db/setup/001-roles-y-bases.sql](db/setup/001-roles-y-bases.sql) crea tres roles sin privilegios de administración y dos bases `UTF8`. No modifica nada si ya existe algún rol o base de FollowUP. Hay dos formas de ejecutarlo:
 
-   ```powershell
-   & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -h localhost -U postgres -d postgres -f db\setup\001-roles-y-bases.sql
-   ```
+   - **Instalación local de evaluación**, con las credenciales de demostración de `.env.example`. El script ubica `psql.exe`, lee las contraseñas del `.env` y las entrega a psql por variables de entorno del proceso; psql solo pide la contraseña del superusuario `postgres`:
 
-   La ruta corresponde a PostgreSQL 19, la versión del servidor actual; con otra versión, cambie el número de la carpeta. (El comentario de cabecera de `db/setup/001-roles-y-bases.sql` conserva la ruta de la versión 18 con la que se escribió; solo cambia la carpeta del ejecutable `psql`.)
+     ```powershell
+     Copy-Item .env.example .env
+     powershell -ExecutionPolicy Bypass -File .\scripts\preparar-postgres.ps1
+     ```
+
+   - **Contraseñas propias**, escritas por teclado (`\password`): psql solo envía su hash SCRAM, así que no quedan en ningún archivo. Después, escríbalas en `PGPASSWORD`, `MIGRATION_PGPASSWORD` y `TEST_PGPASSWORD` del `.env`:
+
+     ```powershell
+     & "C:\Program Files\PostgreSQL\19\bin\psql.exe" -h localhost -U postgres -d postgres -f db\setup\001-roles-y-bases.sql
+     ```
+
+   La ruta corresponde a PostgreSQL 19; con otra versión (15 o superior), cambie el número de la carpeta.
 
    | Rol | Uso | Permisos |
    |---|---|---|
@@ -222,7 +231,7 @@ Informa además cuántas filas tiene cada tabla (solo conteos). Termina con cód
    npm run db:migrate -- --test    # base de pruebas (TEST_PGDATABASE), con TEST_PGUSER
    ```
 
-   Según el código y las migraciones (inspección estática de EA3-A0, no verificada de nuevo contra la base real), las tablas de datos son `public.servers`, `public.reports` y `public.alerts`, y la versión aplicada se registra en `followup_migrations.schemaversion`. No existe un esquema `app`.
+   Las tablas de datos son `public.servers`, `public.reports` y `public.alerts`, y la versión aplicada se registra en `followup_migrations.schemaversion`. No existe un esquema `app`.
 
    Todas las migraciones pendientes se aplican en **una sola transacción**, con un bloqueo consultivo. Si una falla, no queda ninguna aplicada, y dos ejecuciones simultáneas se esperan. La versión aplicada se registra en `followup_migrations.schemaversion`, con el md5 de cada archivo; si una migración ya aplicada cambia, el comando se detiene. Reglas para escribir migraciones: solo hacia adelante, sin `BEGIN`/`COMMIT`, sin nombres de esquema ni de roles y sin `DEFAULT now()` (los instantes los calcula la API).
 

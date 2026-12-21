@@ -41,7 +41,7 @@ Contra el respaldo previo a la implementación de A3 (135 archivos), las únicas
 
 ## 3. Respaldo acumulativo
 
-- Nombre: `followup-api_B5-A1-A2-A3_pre-A4_20261130_111327`, en `C:\Users\amendctr\Respaldos\followup\`.
+- Nombre: `followup-api_B5-A1-A2-A3_pre-A4_20261130_111327`, en `%USERPROFILE%\Respaldos\followup\`.
 - Contenido: 140 archivos, 1 317 071 bytes.
 - Manifiesto: junto a la carpeta (`…_manifiesto.json`) y una copia dentro.
 - Insumos de Git: `git status --short`, `git ls-files --others --exclude-standard`, el parche de `git diff` y `git diff --name-status`.

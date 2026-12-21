@@ -10,7 +10,7 @@ import {
 } from '../support/pg-test-env';
 import { storedReport } from '../support/report-fixtures';
 
-// Validación complementaria de EA3-A2 (observación de IA_CEO sobre rangeRetention): con la purga
+// Validación complementaria de EA3-A2 (revisión de rangeRetention): con la purga
 // real de PostgreSQL (retención por días y conservación de las últimas N muestras), ninguna muestra
 // con timestamp ≥ oldestAvailableAt (getHistoryBounds) fue borrada. La API garantiza además que un
 // reporte nuevo nunca es anterior a now − 24 h (ReportsService), y la retención mínima es 1 día;
@@ -91,7 +91,7 @@ afterEach(async () => {
 });
 
 describe('disponibilidad del historial con la purga de PostgreSQL (EA3-A2, rangeRetention)', () => {
-  it('escenario de IA_CEO: reporta del 1 al 3 de octubre, deja de reportar y se consulta el 27 de noviembre', async () => {
+  it('escenario de revisión: reporta del 1 al 3 de octubre, deja de reportar y se consulta el 27 de noviembre', async () => {
     const inserted: string[] = [];
     for (let h = 0; h < 72; h += 6) {
       const ts = plus('2026-10-01T00:00:00.000Z', h * HOUR_MS);

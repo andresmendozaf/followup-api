@@ -99,7 +99,7 @@ Muchos archivos cambiaron en varias etapas: por ejemplo, `telemetry-store.ts` en
 
 **Recomendación:** reconstruir un commit por etapa en un **clon aparte**, en una rama nueva, e integrarla por pull request a `dev`. Así no se toca el directorio de trabajo actual ni su `.env`.
 
-| Commit | Instantánea (en `C:\Users\amendctr\Respaldos\followup\`) | Mensaje sugerido |
+| Commit | Instantánea (en `%USERPROFILE%\Respaldos\followup\`) | Mensaje sugerido |
 |---|---|---|
 | 1 | `followup-api_B5_pre-EA3-A1_20261126_134906` | `docs: cierre de las etapas B1-B5` |
 | 2 | `followup-api_B5-A1_pre-EA3-A2_20261127_130852` | `fix: EA3-A1 cuerpo JSON (400 y 413) y convenciones de consulta` |
@@ -111,9 +111,9 @@ Muchos archivos cambiaron en varias etapas: por ejemplo, `telemetry-store.ts` en
 Procedimiento (PowerShell). Los respaldos excluyen `.env`, `dist`, `node_modules`, `coverage` y los logs, todos ignorados por Git, y ningún archivo versionado fue eliminado en EA3:
 
 ```powershell
-$respaldos = "C:\Users\amendctr\Respaldos\followup"
-$clon = "C:\Users\amendctr\Proyectos\IPSS\followup-api-integracion"
-git clone C:\Users\amendctr\Proyectos\IPSS\followup-api $clon
+$respaldos = "%USERPROFILE%\Respaldos\followup"
+$clon = "%USERPROFILE%\Proyectos\IPSS\followup-api-integracion"
+git clone %USERPROFILE%\Proyectos\IPSS\followup-api $clon
 Set-Location $clon
 git switch -c ea3-integracion b0533f2e7a39874b4c3d3416d19c79536c246a46
 $etapas = @(
@@ -133,7 +133,7 @@ foreach ($e in $etapas) {
 ```
 
 Verificación antes de publicar:
-1. **Contenido:** en el repositorio original, `git fetch C:\Users\amendctr\Proyectos\IPSS\followup-api-integracion ea3-integracion` y luego `git diff FETCH_HEAD --stat`. No debe mostrar diferencias en archivos versionados; los antes sin versionar deben figurar como presentes en `FETCH_HEAD`.
+1. **Contenido:** en el repositorio original, `git fetch %USERPROFILE%\Proyectos\IPSS\followup-api-integracion ea3-integracion` y luego `git diff FETCH_HEAD --stat`. No debe mostrar diferencias en archivos versionados; los antes sin versionar deben figurar como presentes en `FETCH_HEAD`.
 2. **Pruebas:** en el clon, `npm ci` y luego `npm test`, `npm run test:e2e` y `npm run build`.
 3. **Publicación:** `git push` de `ea3-integracion` y pull request a `dev`.
 

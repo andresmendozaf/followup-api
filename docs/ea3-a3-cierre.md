@@ -1,6 +1,6 @@
 # FollowUP `followup-api` — EA3-A3: paginación por cursor de las alertas (cierre)
 
-Fecha: 2026-11-29. Estado: **entregada para la aprobación definitiva de IA_CEO; no cerrada.** Todas las cifras provienen de ejecuciones reales de esa fecha. Referencias: [auditoría](ea3-a3-auditoria.md), [diseño](ea3-a3-diseno.md) y [plan](ea3-a3-plan-implementacion.md).
+Fecha: 2026-11-29. Estado: **entregada para la aprobación definitiva de IA_CEO; no cerrada.** Todas las cifras provienen de ejecuciones reales de esa fecha. Referencias: auditoría, diseño y plan de implementación previos (documentos de trabajo excluidos de la distribución; se conservan en el historial Git).
 
 ## 1. Resumen
 
@@ -13,7 +13,7 @@ La auditoría (A3.1) mostró que el contrato, los filtros, el orden y la equival
 ## 2. Línea base y respaldo
 
 - **Línea base** verificada antes de modificar: `dev`, HEAD `b0533f2e7a39874b4c3d3416d19c79536c246a46`, 13 modificados, 13 entradas sin versionar y 0 en el índice. Contra el respaldo previo a A3 (132/132) solo difieren los documentos de A3.1/A3.2 y la sección 12 de `ea3-a2-cierre.md`. Migraciones con SHA-256 `7ec9c55c…` y `7813c815…`.
-- **Respaldo previo a la implementación:** `C:\Users\amendctr\Respaldos\followup\followup-api_B5-A1-A2-A3-diseno_pre-implementacion_20261129_162710\` (manifiesto `…_manifiesto.json` junto a la carpeta).
+- **Respaldo previo a la implementación:** `%USERPROFILE%\Respaldos\followup\followup-api_B5-A1-A2-A3-diseno_pre-implementacion_20261129_162710\` (manifiesto `…_manifiesto.json` junto a la carpeta).
   - 135 archivos (1 244 616 bytes), SHA-256 **135/135**;
   - 26/26 entradas de Git, verificadas por separado como archivos y como directorio;
   - 18/18 archivos sin versionar; ningún archivo sensible; OK.
